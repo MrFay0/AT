@@ -230,7 +230,7 @@ object UiKit {
 
     fun heroCard(context: Context, padDp: Int = 16, bottomMarginDp: Int = 12): LinearLayout =
         vBox(context, padDp).apply {
-            setCompatBackground(gradientBg(context, UiColors.NAVY, UiColors.NAVY_SURFACE, 18))
+            setCompatBackground(gradientBg(context, UiColors.NAVY_DEEP, UiColors.NAVY_SURFACE, 18))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

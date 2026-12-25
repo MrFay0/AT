@@ -238,7 +238,7 @@ class FirestoreRestClient(
 
         for (col in publicCols + adminCols) {
             try {
-                val pulled = pullCollection(col, token)
+                val pulled = pullCollection(col, token, isPublic = col in publicCols)
                 total += pulled
             } catch (e: Exception) {
                 errors.add("$col: ${e.message}")
@@ -256,18 +256,43 @@ class FirestoreRestClient(
         }
     }
 
-    private fun pullCollection(collection: String, token: String): Int {
-        val url = "$docsBaseUrl/$collection?pageSize=200"
-        val conn = openHttps(url, "GET")
+    private fun extractErrorMessage(code: Int, body: String): String {
+        return try {
+            val err = JSONObject(body).optJSONObject("error")
+            val status = err?.optString("status", "")?.trim().orEmpty()
+            val msg = err?.optString("message", "")?.trim().orEmpty().take(120)
+            when {
+                msg.isNotEmpty() && status.isNotEmpty() -> "HTTP $code ($status): $msg"
+                msg.isNotEmpty() -> "HTTP $code: $msg"
+                else -> "HTTP $code"
+            }
+        } catch (_: Exception) {
+            "HTTP $code"
+        }
+    }
+
+    private fun pullCollection(collection: String, token: String, isPublic: Boolean): Int {
+        var url = "$docsBaseUrl/$collection?pageSize=200"
+        var conn = openHttps(url, "GET")
         if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
-        val (code, body) = readResponse(conn)
+        var (code, body) = readResponse(conn)
+
+        // If a public catalog collection rejects the Bearer header (401/403), retry cleanly without auth
+        if ((code == 401 || code == 403) && isPublic && token.isNotEmpty()) {
+            url = "$docsBaseUrl/$collection?pageSize=200&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+            conn = openHttps(url, "GET")
+            val retry = readResponse(conn)
+            code = retry.first
+            body = retry.second
+        }
+
         if (code == 404 || code == 403) {
             // Optional/uncreated collections (like customers) should not break full sync
             if (collection == "customers") return 0
-            throw RuntimeException("HTTP $code")
+            throw RuntimeException(extractErrorMessage(code, body))
         }
         if (code != 200) {
-            throw RuntimeException("HTTP $code")
+            throw RuntimeException(extractErrorMessage(code, body))
         }
         val root = JSONObject(body)
         val docs = root.optJSONArray("documents") ?: return 0

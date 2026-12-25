@@ -216,8 +216,8 @@ class DuesScreen(
                 chosenMethod = id
                 buttons.forEachIndexed { i, b ->
                     val act = ids[i].first == chosenMethod
-                    b.setTextColor(if (act) UiColors.WHITE else UiColors.TEXT_SECONDARY)
-                    b.setCompatBackground(roundedBg(context, if (act) UiColors.NAVY else UiColors.WHITE, if (act) UiColors.NAVY else UiColors.BORDER, 1, 20))
+                    b.setTextColor(if (act) UiColors.BTN_PRIMARY_FG else UiColors.TEXT_SECONDARY)
+                    b.setCompatBackground(roundedBg(context, if (act) UiColors.BTN_PRIMARY_BG else UiColors.WHITE, if (act) UiColors.BTN_PRIMARY_BG else UiColors.BORDER, 1, 20))
                 }
             }
             buttons.add(tv)

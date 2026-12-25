@@ -109,7 +109,7 @@ class InventoryScreen(
         // Hero Summary Card
         val hero = UiKit.heroCard(context, 15, 12)
         val metricsRow = UiKit.hBox(context)
-        metricsRow.addView(heroStat(I18n.pick(lang, "Products", "আইটেম"), totalItems.toString(), UiColors.WHITE), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        metricsRow.addView(heroStat(I18n.pick(lang, "Products", "আইটেম"), totalItems.toString(), Color.WHITE), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         metricsRow.addView(heroDivider(), LinearLayout.LayoutParams(context.dp(1), context.dp(34)))
         metricsRow.addView(heroStat(I18n.pick(lang, "Total Units", "মোট পিস"), totalUnits.toString(), UiColors.GOLD), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         metricsRow.addView(heroDivider(), LinearLayout.LayoutParams(context.dp(1), context.dp(34)))
@@ -607,9 +607,9 @@ class InventoryScreen(
                 selCat = cat
                 catViews.forEachIndexed { i, v ->
                     val a = I18n.PRODUCT_CATEGORIES[i] == selCat
-                    v.setTextColor(if (a) UiColors.WHITE else UiColors.TEXT_SECONDARY)
+                    v.setTextColor(if (a) UiColors.BTN_PRIMARY_FG else UiColors.TEXT_SECONDARY)
                     v.paint.isFakeBoldText = a
-                    v.setCompatBackground(roundedBg(context, if (a) UiColors.NAVY else UiColors.WHITE, if (a) UiColors.NAVY else UiColors.BORDER, 1, 20))
+                    v.setCompatBackground(roundedBg(context, if (a) UiColors.BTN_PRIMARY_BG else UiColors.WHITE, if (a) UiColors.BTN_PRIMARY_BG else UiColors.BORDER, 1, 20))
                 }
             }
             catViews.add(tv)
@@ -746,7 +746,7 @@ class InventoryScreen(
             text = label
             gravity = Gravity.CENTER
             textSize = 11.5f
-            setTextColor(if (active) UiColors.WHITE else Color.parseColor("#E2E8F0"))
+            setTextColor(if (active) Color.WHITE else Color.parseColor("#E2E8F0"))
             paint.isFakeBoldText = true
             setCompatBackground(
                 roundedBg(

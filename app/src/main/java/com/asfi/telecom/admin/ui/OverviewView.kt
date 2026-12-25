@@ -122,7 +122,7 @@ class OverviewScreen(
         val payRow = UiKit.hBox(context)
         listOf(
             Triple(I18n.pick(lang, "Cash", "নগদ"), FormatUtil.formatCompact(cashIn), Color.parseColor("#6EE7B7")),
-            Triple("bKash", FormatUtil.formatCompact(bkashIn), UiColors.WHITE),
+            Triple("bKash", FormatUtil.formatCompact(bkashIn), Color.WHITE),
             Triple("Nagad", FormatUtil.formatCompact(nagadIn), Color.parseColor("#FDBA74"))
         ).forEachIndexed { idx, (lbl, v, col) ->
             val colBox = UiKit.vBox(context).apply { gravity = Gravity.CENTER }
