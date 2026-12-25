@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/asfi_canvas</item>
+        <item name="android:colorPrimary">@color/asfi_navy</item>
+        <item name="android:colorPrimaryDark">@color/asfi_navy</item>
+        <item name="android:colorAccent">@color/asfi_gold</item>
+        <item name="android:statusBarColor">@color/asfi_navy</item>
+        <item name="android:navigationBarColor">@color/asfi_navy</item>
+        <item name="android:textColor">@color/asfi_text_primary</item>
+    </style>
+</resources>

@@ -1,0 +1,308 @@
+package com.asfi.telecom.admin.net
+
+import com.asfi.telecom.admin.BuildConfig
+import com.asfi.telecom.admin.data.AsfiDbHelper
+import com.asfi.telecom.admin.data.JsonCodec
+import com.asfi.telecom.admin.data.SessionPrefs
+import com.asfi.telecom.admin.model.FormatUtil
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import javax.net.ssl.HttpsURLConnection
+
+/**
+ * Pure HTTPS REST API client for Firebase Auth + Firestore v1.
+ * Zero Firebase SDK dependency -> works on Android 4.1.2 (API 16) using Tls12SocketFactory.
+ */
+class FirestoreRestClient(
+    private val prefs: SessionPrefs,
+    private val db: AsfiDbHelper
+) {
+    private val projectId = BuildConfig.FIREBASE_PROJECT_ID
+    private val databaseId = BuildConfig.FIREBASE_DATABASE_ID
+    private val apiKey = BuildConfig.FIREBASE_WEB_API_KEY
+
+    private val docsBaseUrl =
+        "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents"
+    private val commitUrl =
+        "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents:commit"
+
+    data class SyncResult(
+        val success: Boolean,
+        val message: String,
+        val pulledCount: Int = 0,
+        val pushedCount: Int = 0
+    )
+
+    private fun openHttps(urlStr: String, method: String): HttpsURLConnection {
+        val conn = URL(urlStr).openConnection() as HttpsURLConnection
+        Tls12SocketFactory.applyIfLegacy(conn)
+        conn.requestMethod = method
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.setRequestProperty("Accept", "application/json")
+        if (method == "POST" || method == "PATCH") {
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+        }
+        return conn
+    }
+
+    private fun readResponse(conn: HttpsURLConnection): Pair<Int, String> {
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = if (stream != null) {
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+        } else ""
+        return code to body
+    }
+
+    private fun ensureFreshToken(): String {
+        val now = System.currentTimeMillis()
+        if (prefs.idToken.isNotEmpty() && (prefs.tokenExpiresAtMs == 0L || prefs.tokenExpiresAtMs > now + 60000L)) {
+            return prefs.idToken
+        }
+        if (prefs.refreshToken.isNotEmpty()) {
+            try {
+                val url = "https://securetoken.googleapis.com/v1/token?key=$apiKey"
+                val conn = openHttps(url, "POST")
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                val payload = "grant_type=refresh_token&refresh_token=${URLEncoder.encode(prefs.refreshToken, "UTF-8")}"
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                val (code, body) = readResponse(conn)
+                if (code == 200) {
+                    val j = JSONObject(body)
+                    val newId = j.optString("id_token", "")
+                    val newRefresh = j.optString("refresh_token", prefs.refreshToken)
+                    val expiresIn = j.optString("expires_in", "3600").toLongOrNull() ?: 3600L
+                    if (newId.isNotEmpty()) {
+                        prefs.idToken = newId
+                        prefs.refreshToken = newRefresh
+                        prefs.userUid = j.optString("user_id", prefs.userUid)
+                        prefs.tokenExpiresAtMs = now + (expiresIn * 1000L)
+                        return newId
+                    }
+                }
+            } catch (_: Throwable) {
+                // fall through
+            }
+        }
+        return prefs.idToken
+    }
+
+    fun signInWithToken(rawToken: String, emailHint: String): SyncResult {
+        val token = rawToken.trim()
+        if (token.isEmpty()) return SyncResult(false, "Please paste a valid Firebase ID token or refresh token.")
+        return try {
+            // Try as refresh token first, else verify as ID token via lookup
+            if (token.count { it == '.' } < 2) {
+                prefs.refreshToken = token
+                prefs.idToken = ""
+                prefs.tokenExpiresAtMs = 0L
+                val idTok = ensureFreshToken()
+                if (idTok.isEmpty()) {
+                    prefs.clearSession()
+                    return SyncResult(false, "Invalid or expired refresh token.")
+                }
+                lookupUserInfo(idTok, emailHint)
+            } else {
+                prefs.idToken = token
+                prefs.tokenExpiresAtMs = 0L
+                lookupUserInfo(token, emailHint)
+            }
+        } catch (e: Exception) {
+            SyncResult(false, "Network/TLS error: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun lookupUserInfo(idToken: String, emailHint: String): SyncResult {
+        val url = "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=$apiKey"
+        val conn = openHttps(url, "POST")
+        val payload = JSONObject().put("idToken", idToken)
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+        val (code, body) = readResponse(conn)
+        if (code != 200) {
+            prefs.clearSession()
+            return SyncResult(false, "Token verification failed (HTTP $code).")
+        }
+        val users = JSONObject(body).optJSONArray("users")
+        val user = users?.optJSONObject(0)
+        if (user == null) {
+            prefs.clearSession()
+            return SyncResult(false, "No user account found for this token.")
+        }
+        prefs.userEmail = user.optString("email", emailHint)
+        prefs.userUid = user.optString("localId", "")
+        prefs.tokenExpiresAtMs = System.currentTimeMillis() + 50 * 60 * 1000L
+        return SyncResult(true, "Connected as ${prefs.userEmail}")
+    }
+
+    fun signInWithEmailPassword(email: String, password: String): SyncResult {
+        if (email.isBlank() || password.isBlank()) return SyncResult(false, "Enter email and password.")
+        return try {
+            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$apiKey"
+            val conn = openHttps(url, "POST")
+            val payload = JSONObject()
+                .put("email", email.trim())
+                .put("password", password)
+                .put("returnSecureToken", true)
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val (code, body) = readResponse(conn)
+            if (code != 200) {
+                val errMsg = try {
+                    JSONObject(body).optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
+                } catch (_: Exception) { "HTTP $code" }
+                return SyncResult(false, "Sign-in failed: $errMsg")
+            }
+            val j = JSONObject(body)
+            prefs.idToken = j.optString("idToken", "")
+            prefs.refreshToken = j.optString("refreshToken", "")
+            prefs.userEmail = j.optString("email", email.trim())
+            prefs.userUid = j.optString("localId", "")
+            val exp = j.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
+            prefs.tokenExpiresAtMs = System.currentTimeMillis() + exp * 1000L
+            SyncResult(true, "Signed in as ${prefs.userEmail}")
+        } catch (e: Exception) {
+            SyncResult(false, "Network/TLS error: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Pulls public catalog collections even without sign-in, and private admin collections when signed in.
+     */
+    fun pullAll(): SyncResult {
+        var total = 0
+        val errors = ArrayList<String>()
+        val token = if (prefs.isCloudSignedIn) ensureFreshToken() else ""
+
+        val publicCols = listOf("products", "services", "deals", "banners", "coupons")
+        val adminCols = if (token.isNotEmpty()) {
+            val cols = ArrayList(
+                listOf("orders", "repairs", "transactions", "dues", "recharges", "cashClosings", "restockBatches")
+            )
+            if (prefs.isOwnerMode) {
+                cols.addAll(listOf("staffInvites", "productCosts", "saleProfitLogs"))
+            }
+            cols
+        } else emptyList()
+
+        for (col in publicCols + adminCols) {
+            try {
+                val pulled = pullCollection(col, token)
+                total += pulled
+            } catch (e: Exception) {
+                errors.add("$col: ${e.message}")
+            }
+        }
+
+        prefs.lastSyncMs = System.currentTimeMillis()
+        return if (errors.isEmpty()) {
+            val scope = if (token.isNotEmpty()) "all admin + catalog" else "public catalog"
+            SyncResult(true, "Synced $total items ($scope).", pulledCount = total)
+        } else {
+            SyncResult(total > 0, "Pulled $total items with notes: ${errors.first()}", pulledCount = total)
+        }
+    }
+
+    private fun pullCollection(collection: String, token: String): Int {
+        val url = "$docsBaseUrl/$collection?pageSize=200"
+        val conn = openHttps(url, "GET")
+        if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
+        val (code, body) = readResponse(conn)
+        if (code != 200) {
+            throw RuntimeException("HTTP $code")
+        }
+        val root = JSONObject(body)
+        val docs = root.optJSONArray("documents") ?: return 0
+        val batch = ArrayList<Triple<String, JSONObject, String>>()
+        for (i in 0 until docs.length()) {
+            val docObj = docs.optJSONObject(i) ?: continue
+            val fullName = docObj.optString("name", "")
+            val docId = fullName.substringAfterLast('/')
+            if (docId.isEmpty()) continue
+            val fields = docObj.optJSONObject("fields") ?: JSONObject()
+            val plain = JsonCodec.firestoreFieldsToJson(fields)
+            plain.put("id", docId)
+            val sortKey = plain.optString("occurredAt", "")
+                .ifEmpty { plain.optString("updatedAt", "") }
+                .ifEmpty { plain.optString("createdAt", FormatUtil.nowIsoTimestamp()) }
+            batch.add(Triple(docId, plain, sortKey))
+        }
+        db.replaceCollectionRaw(collection, batch)
+        return batch.size
+    }
+
+    /**
+     * Pushes all queued local mutations to Firestore using commit + REQUEST_TIME server timestamps
+     * so firestore.rules timestamp checks pass 100%.
+     */
+    fun pushPending(): SyncResult {
+        if (!prefs.isCloudSignedIn) {
+            return SyncResult(false, "Sign in with a Firebase token/account first to push changes.")
+        }
+        val token = ensureFreshToken()
+        if (token.isEmpty()) return SyncResult(false, "Auth token expired. Please reconnect.")
+        val ops = db.getPendingOps()
+        if (ops.isEmpty()) return SyncResult(true, "Everything is already synced.", pushedCount = 0)
+
+        var pushed = 0
+        val docRootPath = "projects/$projectId/databases/$databaseId/documents"
+        for (op in ops) {
+            try {
+                val writeObj = JSONObject()
+                val docName = "$docRootPath/${op.collection}/${op.docId}"
+                if (op.opType == "delete") {
+                    writeObj.put("delete", docName)
+                } else {
+                    val plain = JSONObject(op.payloadJson)
+                    val serverTsFields = serverTsFieldsFor(op.collection)
+                    val fields = JsonCodec.jsonToFirestoreFields(plain, serverTimestampFields = serverTsFields)
+                    val updateObj = JSONObject()
+                        .put("name", docName)
+                        .put("fields", fields)
+                    writeObj.put("update", updateObj)
+                    if (serverTsFields.isNotEmpty()) {
+                        val transforms = JSONArray()
+                        for (f in serverTsFields) {
+                            transforms.put(
+                                JSONObject()
+                                    .put("fieldPath", f)
+                                    .put("setToServerValue", "REQUEST_TIME")
+                            )
+                        }
+                        writeObj.put("updateTransforms", transforms)
+                    }
+                }
+                val bodyJson = JSONObject().put("writes", JSONArray().put(writeObj))
+                val conn = openHttps(commitUrl, "POST")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
+                val (code, resp) = readResponse(conn)
+                if (code in 200..299) {
+                    db.removePendingOp(op.queueId)
+                    pushed++
+                } else {
+                    val msg = try {
+                        JSONObject(resp).optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
+                    } catch (_: Exception) { "HTTP $code" }
+                    return SyncResult(pushed > 0, "Push stopped at ${op.collection}/${op.docId}: $msg", pushedCount = pushed)
+                }
+            } catch (e: Exception) {
+                return SyncResult(pushed > 0, "Push error: ${e.message}", pushedCount = pushed)
+            }
+        }
+        prefs.lastSyncMs = System.currentTimeMillis()
+        return SyncResult(true, "Pushed $pushed change(s) to cloud.", pushedCount = pushed)
+    }
+
+    private fun serverTsFieldsFor(collection: String): Set<String> = when (collection) {
+        "transactions", "recharges", "cashClosings", "restockBatches", "saleProfitLogs" -> setOf("createdAt")
+        "productCosts" -> setOf("updatedAt")
+        else -> setOf("createdAt", "updatedAt")
+    }
+}

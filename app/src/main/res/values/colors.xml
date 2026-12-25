@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="asfi_navy">#0B1F3A</color>
+    <color name="asfi_navy_surface">#132B4D</color>
+    <color name="asfi_navy_light">#1E3A5F</color>
+    <color name="asfi_gold">#EAB308</color>
+    <color name="asfi_gold_dark">#CA8A04</color>
+    <color name="asfi_gold_soft">#FEF9C3</color>
+    <color name="asfi_canvas">#F8FAFC</color>
+    <color name="asfi_surface">#FFFFFF</color>
+    <color name="asfi_surface_muted">#F1F5F9</color>
+    <color name="asfi_border">#E2E8F0</color>
+    <color name="asfi_border_strong">#CBD5E1</color>
+    <color name="asfi_text_primary">#0F172A</color>
+    <color name="asfi_text_secondary">#475569</color>
+    <color name="asfi_text_muted">#64748B</color>
+    <color name="asfi_emerald">#047857</color>
+    <color name="asfi_emerald_soft">#ECFDF5</color>
+    <color name="asfi_red">#DC2626</color>
+    <color name="asfi_red_soft">#FEF2F2</color>
+    <color name="asfi_orange">#C2410C</color>
+    <color name="asfi_orange_soft">#FFF7ED</color>
+    <color name="asfi_blue">#1D4ED8</color>
+    <color name="asfi_blue_soft">#EFF6FF</color>
+    <color name="asfi_white">#FFFFFF</color>
+</resources>

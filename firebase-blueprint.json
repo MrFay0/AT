@@ -1,0 +1,406 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Mobile accessory or SIM/data card sold by Asfi Telecom",
+      "type": "object",
+      "properties": {
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nameBn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": {
+          "type": "string",
+          "enum": ["chargers", "batteries", "headphones", "memory_cards", "sim_cards", "accessories"]
+        },
+        "descriptionEn": { "type": "string", "maxLength": 400 },
+        "descriptionBn": { "type": "string", "maxLength": 400 },
+        "price": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 45000 },
+        "sku": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9\\-]{4,24}$" },
+        "priceCode": { "type": "string", "maxLength": 8, "pattern": "^[A-Z]{1,2}[A-E][0-9]$" },
+        "brand": { "type": "string", "maxLength": 60 },
+        "compareAtPrice": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nameEn", "nameBn", "category", "descriptionEn", "descriptionBn", "price", "costPrice", "stock", "imageUrl", "active", "createdAt", "updatedAt"]
+    },
+    "RepairService": {
+      "title": "RepairService",
+      "description": "Mobile servicing and micro-soldering package offered by Asfi Telecom",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "titleBn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": {
+          "type": "string",
+          "enum": ["display", "battery", "charging", "motherboard", "software", "audio"]
+        },
+        "descriptionEn": { "type": "string", "maxLength": 400 },
+        "descriptionBn": { "type": "string", "maxLength": 400 },
+        "estimatedPrice": { "type": "number" },
+        "turnaroundEn": { "type": "string", "maxLength": 60 },
+        "turnaroundBn": { "type": "string", "maxLength": 60 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "titleBn", "category", "descriptionEn", "descriptionBn", "estimatedPrice", "turnaroundEn", "turnaroundBn", "active", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Online customer accessory order placed through the storefront cart",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "maxLength": 32, "pattern": "^ORD-[A-Z0-9]{4,12}$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9+\\-\\s]{6,20}$" },
+        "address": { "type": "string", "maxLength": 250 },
+        "deliveryType": { "type": "string", "enum": ["pickup", "cod"] },
+        "itemsSummary": { "type": "string", "maxLength": 500 },
+        "itemCount": { "type": "number" },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "discountAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderCode", "customerUid", "customerName", "phone", "address", "deliveryType", "itemsSummary", "itemCount", "items", "totalAmount", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "RepairTicket": {
+      "title": "RepairTicket",
+      "description": "Customer mobile repair booking and workshop tracking ticket with warranty tracking",
+      "type": "object",
+      "properties": {
+        "ticketCode": { "type": "string", "maxLength": 32, "pattern": "^REP-[A-Z0-9]{4,12}$" },
+        "customerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9+\\-\\s]{6,20}$" },
+        "deviceModel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "issueCategory": { "type": "string", "enum": ["display", "battery", "charging", "motherboard", "software", "audio"] },
+        "issueNotes": { "type": "string", "maxLength": 400 },
+        "preferredDate": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "estimatedCost": { "type": "number" },
+        "finalCost": { "type": "number" },
+        "warrantyDays": { "type": "number" },
+        "warrantyExpiresAt": { "type": "string", "maxLength": 20, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "status": { "type": "string", "enum": ["pending", "diagnosing", "in_progress", "ready", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketCode", "customerUid", "customerName", "phone", "deviceModel", "issueCategory", "issueNotes", "preferredDate", "estimatedCost", "finalCost", "warrantyDays", "warrantyExpiresAt", "status", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Shop income, POS sale, due collection, and expense ledger record",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["sale", "repair_income", "due_collection", "other_income", "expense"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bkash", "nagad", "due"] },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "dueId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "occurredAt": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "category", "title", "amount", "paymentMethod", "customerName", "phone", "dueId", "notes", "occurredAt", "createdAt"]
+    },
+    "CustomerDue": {
+      "title": "CustomerDue",
+      "description": "Customer baki (credit) balance ledger with payment tracking",
+      "type": "object",
+      "properties": {
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9+\\-\\s]{6,20}$" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["unpaid", "partial", "settled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "phone", "description", "totalAmount", "paidAmount", "dueAmount", "status", "createdAt", "updatedAt"]
+    },
+    "Recharge": {
+      "title": "Recharge",
+      "description": "Flexiload, minute card, and MB/drive offer recharge ledger entry",
+      "type": "object",
+      "properties": {
+        "operator": { "type": "string", "enum": ["gp", "robi", "banglalink", "airtel", "teletalk"] },
+        "packType": { "type": "string", "enum": ["flexiload", "minute", "mb", "drive"] },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9+\\-\\s]{6,20}$" },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "commission": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "due"] },
+        "notes": { "type": "string", "maxLength": 250 },
+        "occurredAt": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["operator", "packType", "phone", "customerName", "amount", "commission", "paymentStatus", "notes", "occurredAt", "createdAt"]
+    },
+    "CashClosing": {
+      "title": "CashClosing",
+      "description": "Daily cash register closing and variance reconciliation log",
+      "type": "object",
+      "properties": {
+        "closingDate": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "openingCash": { "type": "number" },
+        "cashInflows": { "type": "number" },
+        "cashExpenses": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "countedCash": { "type": "number" },
+        "variance": { "type": "number" },
+        "bkashTotal": { "type": "number" },
+        "nagadTotal": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "closedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["closingDate", "openingCash", "cashInflows", "cashExpenses", "expectedCash", "countedCash", "variance", "bkashTotal", "nagadTotal", "notes", "closedByEmail", "createdAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Owner-managed staff email authorization record",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["staff", "admin"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized shop administrator registry",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["owner", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "Owner-managed Flash Deal tied to a catalog product with countdown expiry",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "titleBn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dealPrice": { "type": "number", "minimum": 0 },
+        "originalPrice": { "type": "number", "minimum": 0 },
+        "discountPercent": { "type": "number", "minimum": 0, "maximum": 99 },
+        "endsAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "badgeTextEn": { "type": "string", "maxLength": 40 },
+        "badgeTextBn": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "titleBn", "productId", "dealPrice", "originalPrice", "discountPercent", "endsAt", "badgeTextEn", "badgeTextBn", "active", "createdAt", "updatedAt"]
+    },
+    "PromoBanner": {
+      "title": "PromoBanner",
+      "description": "Owner-managed marketplace promotional hero banner slide",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "titleBn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitleEn": { "type": "string", "maxLength": 240 },
+        "subtitleBn": { "type": "string", "maxLength": 240 },
+        "ctaLabelEn": { "type": "string", "maxLength": 40 },
+        "ctaLabelBn": { "type": "string", "maxLength": 40 },
+        "targetPage": { "type": "string", "enum": ["shop", "offers", "repairs"] },
+        "accentTheme": { "type": "string", "enum": ["navy_gold", "deal_orange", "emerald"] },
+        "sortOrder": { "type": "number", "minimum": 0, "maximum": 100 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "titleBn", "subtitleEn", "subtitleBn", "ctaLabelEn", "ctaLabelBn", "targetPage", "accentTheme", "sortOrder", "active", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Owner-managed discount coupon code for checkout",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "discountType": { "type": "string", "enum": ["percent", "flat"] },
+        "discountValue": { "type": "number", "minimum": 1 },
+        "minOrderAmount": { "type": "number", "minimum": 0 },
+        "maxDiscount": { "type": "number", "minimum": 0 },
+        "expiresAt": { "type": "string", "format": "date" },
+        "descriptionEn": { "type": "string", "maxLength": 160 },
+        "descriptionBn": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountType", "discountValue", "minOrderAmount", "maxDiscount", "expiresAt", "descriptionEn", "descriptionBn", "active", "createdAt", "updatedAt"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Verified customer rating and review for a catalog product",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "customerUid", "customerName", "rating", "comment", "createdAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Private customer profile holding saved delivery addresses and synced wishlist IDs",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "defaultPhone": { "type": "string", "maxLength": 20 },
+        "wishlistIds": { "type": "array", "items": { "type": "string" } },
+        "addresses": { "type": "array", "items": { "type": "object" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "defaultPhone", "wishlistIds", "addresses", "updatedAt"]
+    },
+    "RestockBatch": {
+      "title": "RestockBatch",
+      "description": "Shop restock intake session batch log with itemized cost, sell price, cipher code, and quantities",
+      "type": "object",
+      "properties": {
+        "batchCode": { "type": "string", "maxLength": 32, "pattern": "^RST-[A-Z0-9]{4,12}$" },
+        "supplierNote": { "type": "string", "maxLength": 200 },
+        "itemCount": { "type": "number" },
+        "totalUnits": { "type": "number" },
+        "totalCostAmount": { "type": "number" },
+        "items": { "type": "array", "items": { "type": "object" } },
+        "recordedByEmail": { "type": "string", "maxLength": 160 },
+        "occurredAt": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batchCode", "supplierNote", "itemCount", "totalUnits", "totalCostAmount", "items", "recordedByEmail", "occurredAt", "createdAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Owner-only wholesale unit cost price isolated from public catalog and staff",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "costPrice": { "type": "number" },
+        "lastUpdatedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "costPrice", "lastUpdatedByEmail", "updatedAt"]
+    },
+    "SaleProfitLog": {
+      "title": "SaleProfitLog",
+      "description": "Write-only for staff and read/write for owner per-sale item and profit audit log",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "occurredAt": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "items": { "type": "array", "items": { "type": "object" } },
+        "totalSellAmount": { "type": "number" },
+        "recordedByRole": { "type": "string", "enum": ["owner", "staff"] },
+        "recordedByEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "hasCostSnapshot": { "type": "boolean" },
+        "totalCostAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["transactionId", "occurredAt", "items", "totalSellAmount", "recordedByRole", "recordedByEmail", "hasCostSnapshot", "totalCostAmount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable mobile accessories catalog managed by authorized shop staff/owner"
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/RepairService" },
+      "description": "Publicly readable mobile repair services catalog managed by authorized shop staff/owner"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer cart checkout orders readable by owning customer and shop staff/owner"
+    },
+    "/repairs/{repairId}": {
+      "schema": { "$ref": "#/entities/RepairTicket" },
+      "description": "Customer repair bookings with warranty tracking readable by owning customer and shop staff/owner"
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Staff/owner-only shop sales, income, due collections, and expenses ledger"
+    },
+    "/dues/{dueId}": {
+      "schema": { "$ref": "#/entities/CustomerDue" },
+      "description": "Staff/owner-only customer baki/due accounts"
+    },
+    "/recharges/{rechargeId}": {
+      "schema": { "$ref": "#/entities/Recharge" },
+      "description": "Staff/owner-only Flexiload and operator offer ledger"
+    },
+    "/cashClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/CashClosing" },
+      "description": "Staff/owner-only daily cash register closing audits"
+    },
+    "/staffInvites/{emailId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Owner-only staff email authorization records"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized shop owner/admin UID registry"
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Publicly readable Flash Deals managed by authorized shop staff/owner"
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/PromoBanner" },
+      "description": "Publicly readable promotional banners managed by authorized shop staff/owner"
+    },
+    "/coupons/{couponCode}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Publicly readable discount coupon codes managed by authorized shop staff/owner"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Publicly readable customer product reviews created by verified signed-in users"
+    },
+    "/customerProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Private customer saved addresses and synced wishlist owned by the customer"
+    },
+    "/restockBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/RestockBatch" },
+      "description": "Staff/owner-only immutable restock purchase and barcode label batch history"
+    },
+    "/productCosts/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Owner-only secret wholesale unit cost price per product"
+    },
+    "/saleProfitLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SaleProfitLog" },
+      "description": "Staff create-only / owner read-write itemized sale profit log"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Asfi Telecom Admin</string>
+    <string name="shop_name_en">Asfi Telecom</string>
+    <string name="shop_name_bn">আসফি টেলিকম</string>
+    <string name="shop_phone">01774-518360</string>
+    <string name="shop_address_en">Adamjeenagar Koborsthan Road, Kodomtoli Noyapara, Siddhirganj, Narayanganj</string>
+</resources>
