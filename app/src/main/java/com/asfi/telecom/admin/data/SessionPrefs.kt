@@ -110,6 +110,10 @@ class SessionPrefs(context: Context) {
         get() = sp.getLong("last_background_ms", 0L)
         set(value) = sp.edit().putLong("last_background_ms", value).apply()
 
+    var firstRunPermissionsPrompted: Boolean
+        get() = sp.getBoolean("first_run_perms_prompted_v1", false)
+        set(value) = sp.edit().putBoolean("first_run_perms_prompted_v1", value).apply()
+
     val isPinConfigured: Boolean
         get() = ownerPinHash.isNotEmpty()
 

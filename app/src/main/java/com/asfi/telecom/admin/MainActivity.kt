@@ -1,11 +1,15 @@
 package com.asfi.telecom.admin
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -37,6 +41,7 @@ import com.asfi.telecom.admin.ui.StaffAccessScreen
 import com.asfi.telecom.admin.ui.UiColors
 import com.asfi.telecom.admin.ui.UiKit
 import com.asfi.telecom.admin.ui.UpdateDialog
+import com.asfi.telecom.admin.ui.addSpace
 import com.asfi.telecom.admin.ui.dp
 import com.asfi.telecom.admin.ui.gradientBg
 import com.asfi.telecom.admin.ui.roundedBg
@@ -50,10 +55,12 @@ class MainActivity : Activity() {
         private const val REQ_SCAN_POS = 9102
         private const val REQ_SCAN_RESTOCK = 9103
         private const val REQ_SCAN_INVENTORY = 9104
+        private const val REQ_FIRST_RUN_PERMS = 9201
     }
 
     private lateinit var app: AsfiAdminApp
     private var activeTab = "overview"
+    private var chainUnknownAppsAfterPerm = false
 
     private lateinit var outerFrame: FrameLayout
     private lateinit var appShell: LinearLayout
@@ -262,6 +269,11 @@ class MainActivity : Activity() {
                 UpdateDialog.checkSilentlyOnLaunch(this, app.prefs)
                 app.autoSync.startForegroundLoop()
                 app.autoSync.syncOnLaunchIfNeeded()
+                outerFrame.postDelayed({
+                    if (!isFinishing && app.prefs.unlockedRole != "locked") {
+                        maybePromptFirstRunPermissions()
+                    }
+                }, 400L)
             }.build()
             outerFrame.addView(lockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         } else {
@@ -699,6 +711,129 @@ class MainActivity : Activity() {
                         }
                     )
                 }
+            }
+        }
+    }
+
+    private fun needsCameraPermission(): Boolean =
+        Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+
+    private fun needsUnknownAppsPermission(): Boolean =
+        Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()
+
+    private fun maybePromptFirstRunPermissions() {
+        if (app.prefs.firstRunPermissionsPrompted) return
+        val askCamera = needsCameraPermission()
+        val askUnknownApps = needsUnknownAppsPermission()
+        if (!askCamera && !askUnknownApps) {
+            app.prefs.firstRunPermissionsPrompted = true
+            return
+        }
+
+        val lang = app.prefs.lang
+        val box = UiKit.vBox(this, 4)
+        box.addView(
+            UiKit.text(
+                this,
+                I18n.pick(
+                    lang,
+                    "Allow these permissions once so barcode scanning and automatic app updates work smoothly:",
+                    "বারকোড স্ক্যান ও অটো-আপডেট সঠিকভাবে চালু রাখতে নিচের অনুমতিগুলো একবার দিন:"
+                ),
+                12.5f,
+                UiColors.TEXT_SECONDARY,
+                lang = lang
+            )
+        )
+        box.addSpace(this, 10)
+
+        fun addPermRow(title: String, desc: String, granted: Boolean) {
+            val row = UiKit.hBox(this).apply {
+                setCompatBackground(roundedBg(this@MainActivity, UiColors.MUTED_BG, UiColors.BORDER, 1, 12))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            val txtCol = UiKit.vBox(this)
+            txtCol.addView(UiKit.text(this, title, 13f, UiColors.NAVY, bold = true, lang = lang))
+            txtCol.addView(UiKit.text(this, desc, 11f, UiColors.TEXT_MUTED, lang = lang))
+            row.addView(txtCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(
+                UiKit.badge(
+                    this,
+                    if (granted) I18n.pick(lang, "Ready", "চালু") else I18n.pick(lang, "Needed", "প্রয়োজন"),
+                    if (granted) UiColors.EMERALD_SOFT else UiColors.GOLD_SOFT,
+                    if (granted) UiColors.EMERALD else UiColors.GOLD_FG
+                )
+            )
+            box.addView(row)
+        }
+
+        if (Build.VERSION.SDK_INT >= 23) {
+            addPermRow(
+                I18n.pick(lang, "Camera", "ক্যামেরা"),
+                I18n.pick(lang, "Scan product barcodes & QR codes", "পণ্যের বারকোড ও QR স্ক্যান করার জন্য"),
+                !askCamera
+            )
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            addPermRow(
+                I18n.pick(lang, "Install Unknown Apps", "আপডেট ইনস্টল অনুমতি"),
+                I18n.pick(lang, "Install new GitHub app updates in-app", "অ্যাপের ভেতর থেকে নতুন আপডেট ইনস্টল করার জন্য"),
+                !askUnknownApps
+            )
+        }
+
+        UiKit.showThemedDialog(
+            context = this,
+            title = I18n.pick(lang, "Setup Permissions", "প্রয়োজনীয় অনুমতি"),
+            bodyView = box,
+            positiveLabel = I18n.pick(lang, "Allow All", "অনুমতি দিন"),
+            negativeLabel = I18n.pick(lang, "Later", "পরে"),
+            cancelable = false,
+            lang = lang,
+            onPositive = {
+                app.prefs.firstRunPermissionsPrompted = true
+                if (Build.VERSION.SDK_INT >= 23 && askCamera) {
+                    chainUnknownAppsAfterPerm = askUnknownApps
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_FIRST_RUN_PERMS)
+                } else if (askUnknownApps) {
+                    openUnknownAppSourcesSettings()
+                }
+            },
+            onNegative = {
+                app.prefs.firstRunPermissionsPrompted = true
+            }
+        )
+    }
+
+    private fun openUnknownAppSourcesSettings() {
+        if (Build.VERSION.SDK_INT < 26) return
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            UiKit.toast(
+                this,
+                I18n.pick(app.prefs.lang, "Open Settings → Install unknown apps to allow updates.", "সেটিংস থেকে Install unknown apps চালু করুন।")
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_FIRST_RUN_PERMS && chainUnknownAppsAfterPerm) {
+            chainUnknownAppsAfterPerm = false
+            if (needsUnknownAppsPermission() && !isFinishing) {
+                outerFrame.postDelayed({
+                    if (!isFinishing) openUnknownAppSourcesSettings()
+                }, 250L)
             }
         }
     }

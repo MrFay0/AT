@@ -29,6 +29,8 @@ class FirestoreRestClient(
 
     private val docsBaseUrl =
         "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents"
+    private val runQueryUrl =
+        "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents:runQuery"
     private val commitUrl =
         "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents:commit"
 
@@ -258,7 +260,12 @@ class FirestoreRestClient(
 
     private fun extractErrorMessage(code: Int, body: String): String {
         return try {
-            val err = JSONObject(body).optJSONObject("error")
+            val trimmed = body.trim()
+            val err = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed).optJSONObject(0)?.optJSONObject("error")
+            } else {
+                JSONObject(trimmed).optJSONObject("error")
+            }
             val status = err?.optString("status", "")?.trim().orEmpty()
             val msg = err?.optString("message", "")?.trim().orEmpty().take(120)
             when {
@@ -271,17 +278,25 @@ class FirestoreRestClient(
         }
     }
 
-    private fun pullCollection(collection: String, token: String, isPublic: Boolean): Int {
-        var url = "$docsBaseUrl/$collection?pageSize=200"
-        var conn = openHttps(url, "GET")
+    private fun executeRunQuery(collection: String, token: String): Pair<Int, String> {
+        val payload = JSONObject().put(
+            "structuredQuery",
+            JSONObject()
+                .put("from", JSONArray().put(JSONObject().put("collectionId", collection)))
+                .put("limit", 500)
+        ).toString()
+        val conn = openHttps(runQueryUrl, "POST")
         if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
-        var (code, body) = readResponse(conn)
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+        return readResponse(conn)
+    }
+
+    private fun pullCollection(collection: String, token: String, isPublic: Boolean): Int {
+        var (code, body) = executeRunQuery(collection, token)
 
         // If a public catalog collection rejects the Bearer header (401/403), retry cleanly without auth
         if ((code == 401 || code == 403) && isPublic && token.isNotEmpty()) {
-            url = "$docsBaseUrl/$collection?pageSize=200&key=${URLEncoder.encode(apiKey, "UTF-8")}"
-            conn = openHttps(url, "GET")
-            val retry = readResponse(conn)
+            val retry = executeRunQuery(collection, "")
             code = retry.first
             body = retry.second
         }
@@ -294,11 +309,11 @@ class FirestoreRestClient(
         if (code != 200) {
             throw RuntimeException(extractErrorMessage(code, body))
         }
-        val root = JSONObject(body)
-        val docs = root.optJSONArray("documents") ?: return 0
+        val rows = JSONArray(body)
         val batch = ArrayList<Triple<String, JSONObject, String>>()
-        for (i in 0 until docs.length()) {
-            val docObj = docs.optJSONObject(i) ?: continue
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val docObj = row.optJSONObject("document") ?: continue
             val fullName = docObj.optString("name", "")
             val docId = fullName.substringAfterLast('/')
             if (docId.isEmpty()) continue
