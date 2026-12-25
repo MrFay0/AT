@@ -205,8 +205,17 @@ class MainActivity : Activity() {
         super.onResume()
         if (PinManager.shouldRelockAfterBackground(app.prefs) && app.prefs.unlockedRole != "locked") {
             PinManager.lock(app.prefs)
+            app.autoSync.stopForegroundLoop()
             renderLockOrApp()
+        } else if (app.prefs.unlockedRole != "locked") {
+            app.autoSync.startForegroundLoop()
+            app.autoSync.syncOnLaunchIfNeeded()
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        app.autoSync.stopForegroundLoop()
     }
 
     override fun onStop() {
@@ -245,11 +254,13 @@ class MainActivity : Activity() {
     private fun renderLockOrApp() {
         outerFrame.removeAllViews()
         if (app.prefs.unlockedRole == "locked") {
+            app.autoSync.stopForegroundLoop()
             val lockView = PinLockView(this, app.prefs) {
                 app.prefs.lastBackgroundMs = System.currentTimeMillis()
                 renderLockOrApp()
-                // Run silent update check & cloud auto-sync only AFTER unlock & first frame
+                // Run silent update check & live always-online cloud sync only AFTER unlock & first frame
                 UpdateDialog.checkSilentlyOnLaunch(this, app.prefs)
+                app.autoSync.startForegroundLoop()
                 app.autoSync.syncOnLaunchIfNeeded()
             }.build()
             outerFrame.addView(lockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -307,8 +318,10 @@ class MainActivity : Activity() {
             app.autoSync.state == AutoSyncManager.SyncState.SYNCING -> I18n.pick(lang, "Syncing...", "সিঙ্ক হচ্ছে...")
             app.autoSync.state == AutoSyncManager.SyncState.OFFLINE -> I18n.pick(lang, "Offline · $pending queued", "অফলাইন · $pending বাকি")
             app.autoSync.state == AutoSyncManager.SyncState.ERROR -> I18n.pick(lang, "Sync issue · tap icon", "সিঙ্ক সমস্যা")
-            pending > 0 -> "$pending queued"
-            else -> I18n.pick(lang, "Synced · Ready", "প্রস্তুত")
+            !app.prefs.isCloudSignedIn && pending > 0 -> I18n.pick(lang, "$pending local only", "$pending অফলাইনে")
+            !app.prefs.isCloudSignedIn -> I18n.pick(lang, "Catalog Online", "ক্যাটালগ অনলাইন")
+            pending > 0 -> I18n.pick(lang, "Online · $pending uploading", "অনলাইন · $pending আপলোড হচ্ছে")
+            else -> I18n.pick(lang, "Always Online", "সবসময় অনলাইন")
         }
         titleBox.addView(UiKit.text(this, sub, 10.5f, UiColors.GOLD, lang = lang, maxLines = 1))
         headerContainer.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

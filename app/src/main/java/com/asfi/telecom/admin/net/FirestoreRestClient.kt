@@ -111,9 +111,15 @@ class FirestoreRestClient(
                 }
                 lookupUserInfo(idTok, emailHint)
             } else {
+                prefs.refreshToken = ""
                 prefs.idToken = token
                 prefs.tokenExpiresAtMs = 0L
-                lookupUserInfo(token, emailHint)
+                val res = lookupUserInfo(token, emailHint)
+                if (res.success) {
+                    SyncResult(true, "${res.message} (1-hour ID token — use a refresh token to stay online permanently)")
+                } else {
+                    res
+                }
             }
         } catch (e: Exception) {
             SyncResult(false, "Network/TLS error: ${e.message ?: e.javaClass.simpleName}")
