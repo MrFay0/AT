@@ -19,6 +19,7 @@ import com.asfi.telecom.admin.model.ProductCost
 import com.asfi.telecom.admin.model.RestockBatch
 import com.asfi.telecom.admin.model.RestockBatchItem
 import com.asfi.telecom.admin.util.BarcodeCipher
+import com.asfi.telecom.admin.util.BarcodeSheetPdf
 import com.asfi.telecom.admin.util.I18n
 import java.io.File
 import java.io.FileOutputStream
@@ -30,7 +31,7 @@ class RestockBarcodesScreen(
     private val onDataChanged: () -> Unit,
     private val onOpenScanner: () -> Unit = {}
 ) {
-    private var subTab = "intake" // intake | cipher | sticker | history
+    private var subTab = "intake" // intake | sheet | cipher | sticker | history
     private var selectedProductId: String = ""
     private var draftName: String = ""
     private var draftSell: String = ""
@@ -38,6 +39,9 @@ class RestockBarcodesScreen(
     private var draftQty: String = "10"
     private var draftSku: String = BarcodeCipher.generateProductSku()
     private var matchedExistingProductId: String = ""
+    private val sheetQueue = LinkedHashMap<String, Int>()
+    private var sheetPresetIdx = 0
+    private var sheetCutLines = true
 
     fun handleScannedCode(rawCode: String) {
         val code = rawCode.trim().uppercase()
@@ -79,8 +83,9 @@ class RestockBarcodesScreen(
         val row = UiKit.hBox(context)
         listOf(
             "intake" to I18n.pick(lang, "Restock Intake", "রিস্টক"),
+            "sheet" to I18n.pick(lang, "A4 Sheet PDF", "A4 লেবেল PDF"),
+            "sticker" to I18n.pick(lang, "Single Label", "একক লেবেল"),
             "cipher" to I18n.pick(lang, "Price Cipher", "প্রাইস কোড"),
-            "sticker" to I18n.pick(lang, "Barcode Label", "বারকোড"),
             "history" to I18n.pick(lang, "History", "ইতিহাস")
         ).forEachIndexed { idx, (id, lbl) ->
             row.addView(UiKit.chip(context, lbl, subTab == id) { subTab = id; onDataChanged() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (idx > 0) leftMargin = context.dp(6) })
@@ -91,6 +96,7 @@ class RestockBarcodesScreen(
 
         when (subTab) {
             "intake" -> buildIntake(root, lang)
+            "sheet" -> buildSheetPdfBuilder(root, lang)
             "cipher" -> buildCipherTool(root, lang)
             "sticker" -> buildStickerPreview(root, lang)
             "history" -> buildHistory(root, lang)
@@ -346,6 +352,231 @@ class RestockBarcodesScreen(
                 c.addView(UiKit.text(context, "• ${it.name} ×${it.qtyAdded} [${it.sku} / ${it.priceCode}]", 12f, UiColors.TEXT_SECONDARY, mono = true))
             }
             root.addView(c)
+        }
+    }
+
+    private fun buildSheetPdfBuilder(root: LinearLayout, lang: String) {
+        val products = db.getProducts()
+        if (products.isEmpty()) {
+            root.addView(UiKit.emptyState(context, I18n.pick(lang, "Add products first to print A4 barcode sheets.", "A4 PDF তৈরির জন্য আগে পণ্য যোগ করুন।"), lang, "pdf"))
+            return
+        }
+        val productMap = products.associateBy { it.id }
+        sheetQueue.keys.toList().forEach { if (it !in productMap) sheetQueue.remove(it) }
+
+        val preset = BarcodeSheetPdf.PRESETS[sheetPresetIdx.coerceIn(0, BarcodeSheetPdf.PRESETS.lastIndex)]
+        val totalLabels = sheetQueue.values.sum()
+        val pageCount = if (totalLabels == 0) 0 else (totalLabels + preset.perPage - 1) / preset.perPage
+
+        val summaryCard = UiKit.heroCard(context, 14, 12)
+        val sRow = UiKit.hBox(context)
+        val sLeft = UiKit.vBox(context)
+        sLeft.addView(UiKit.text(context, I18n.pick(lang, "A4 Barcode Sheet PDF", "A4 বারকোড শিট PDF"), 15f, android.graphics.Color.WHITE, bold = true, lang = lang))
+        sLeft.addView(UiKit.text(context, I18n.pick(lang, "Product Name · Code 128B · Price Code", "পণ্যের নাম · বারকোড · প্রাইস কোড"), 11f, android.graphics.Color.parseColor("#CBD5E1"), lang = lang))
+        sRow.addView(sLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sRow.addView(UiKit.badge(context, "$totalLabels · ${pageCount}p", UiColors.GOLD_SOFT, UiColors.GOLD_FG, mono = true))
+        summaryCard.addView(sRow)
+        summaryCard.addSpace(context, 10)
+
+        // Grid density chips
+        val gRow = UiKit.hBox(context)
+        BarcodeSheetPdf.PRESETS.forEachIndexed { idx, pr ->
+            gRow.addView(
+                UiKit.chip(context, pr.label, sheetPresetIdx == idx) {
+                    sheetPresetIdx = idx
+                    onDataChanged()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) leftMargin = context.dp(6)
+                }
+            )
+        }
+        summaryCard.addView(gRow)
+        summaryCard.addSpace(context, 8)
+
+        // Quick action row: Add Low Stock + Cut Lines + Clear
+        val qRow = UiKit.hBox(context)
+        qRow.addView(
+            UiKit.softBtn(context, I18n.pick(lang, "+ Low Stock", "+ কম স্টক"), UiColors.NAVY_SURFACE, android.graphics.Color.WHITE, minHeightDp = 40) {
+                val low = products.filter { it.stock <= 5 }
+                if (low.isEmpty()) {
+                    UiKit.toast(context, I18n.pick(lang, "No low-stock items.", "কম স্টকের পণ্য নেই।"))
+                } else {
+                    low.forEach { sheetQueue[it.id] = (sheetQueue[it.id] ?: 0) + maxOf(4, preset.cols) }
+                    onDataChanged()
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) }
+        )
+        qRow.addView(
+            UiKit.softBtn(
+                context,
+                if (sheetCutLines) I18n.pick(lang, "Cut Lines: ON", "কাট লাইন: চালু") else I18n.pick(lang, "Cut Lines: OFF", "কাট লাইন: বন্ধ"),
+                if (sheetCutLines) UiColors.EMERALD_SOFT else UiColors.NAVY_SURFACE,
+                if (sheetCutLines) UiColors.EMERALD else android.graphics.Color.WHITE,
+                minHeightDp = 40
+            ) {
+                sheetCutLines = !sheetCutLines
+                onDataChanged()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) }
+        )
+        if (sheetQueue.isNotEmpty()) {
+            qRow.addView(
+                UiKit.softBtn(context, I18n.pick(lang, "Clear", "মুছুন"), UiColors.RED_BG, UiColors.RED, minHeightDp = 40) {
+                    sheetQueue.clear()
+                    onDataChanged()
+                }
+            )
+        }
+        summaryCard.addView(qRow)
+        summaryCard.addSpace(context, 10)
+
+        // Generate PDF buttons
+        val genRow = UiKit.hBox(context)
+        genRow.addView(
+            UiKit.goldBtn(context, I18n.pick(lang, "Open / Print PDF", "PDF খুলুন / প্রিন্ট")) {
+                exportSheetPdf(productMap, preset, lang, viewMode = true)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
+        )
+        genRow.addView(
+            UiKit.outlineBtn(context, I18n.pick(lang, "Share PDF", "PDF শেয়ার")) {
+                exportSheetPdf(productMap, preset, lang, viewMode = false)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        summaryCard.addView(genRow)
+        root.addView(summaryCard)
+
+        // Live miniature A4 page preview
+        if (totalLabels > 0) {
+            val previewCard = UiKit.card(context, 12)
+            previewCard.addView(UiKit.text(context, I18n.pick(lang, "Page 1 Layout Preview (${preset.cols}×${preset.rows} A4)", "পৃষ্ঠা ১ প্রিভিউ"), 12f, UiColors.NAVY, bold = true, lang = lang))
+            previewCard.addSpace(context, 8)
+            val filledCount = minOf(totalLabels, preset.perPage)
+            previewCard.addView(A4MiniPreviewView(context, preset.cols, preset.rows, filledCount))
+            root.addView(previewCard)
+        }
+
+        // Product selector list with copy steppers
+        root.addView(UiKit.sectionTitle(context, I18n.pick(lang, "Choose Products & Copies", "পণ্য ও কপি সংখ্যা বাছুন"), lang))
+        root.addSpace(context, 6)
+        products.forEach { p ->
+            val qty = sheetQueue[p.id] ?: 0
+            val sku = BarcodeCipher.getEffectiveProductSku(p)
+            val cipher = BarcodeCipher.getEffectivePriceCode(p)
+            val c = UiKit.card(context, 11, if (qty > 0) UiColors.NAVY_SOFT else UiColors.WHITE, if (qty > 0) UiColors.GOLD else UiColors.BORDER, 13, 8)
+            val row = UiKit.hBox(context)
+            val left = UiKit.vBox(context)
+            left.addView(UiKit.text(context, if (lang == "bn") p.nameBn.ifEmpty { p.nameEn } else p.nameEn, 13f, UiColors.NAVY, bold = true, lang = lang, maxLines = 1))
+            left.addView(UiKit.text(context, "$sku · Code $cipher", 11f, UiColors.TEXT_MUTED, mono = true))
+            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) })
+
+            val minusBtn = UiKit.safeButton(context, "−", UiColors.MUTED_BG, UiColors.TEXT_PRIMARY, UiColors.BORDER, minHeightDp = 42, sizeSp = 15f, radiusDp = 10) {
+                if (qty <= 1) sheetQueue.remove(p.id) else sheetQueue[p.id] = qty - 1
+                onDataChanged()
+            }
+            val qtyTv = UiKit.text(context, "$qty", 14f, if (qty > 0) UiColors.NAVY else UiColors.TEXT_MUTED, bold = true, mono = true).apply {
+                gravity = Gravity.CENTER
+                minWidth = context.dp(30)
+            }
+            val plusBtn = UiKit.safeButton(context, "+", UiColors.GOLD, UiColors.GOLD_FG, 0, minHeightDp = 42, sizeSp = 15f, radiusDp = 10) {
+                sheetQueue[p.id] = (qty + if (qty == 0) 6 else 1).coerceAtMost(200)
+                onDataChanged()
+            }
+            row.addView(minusBtn, LinearLayout.LayoutParams(context.dp(42), context.dp(42)))
+            row.addView(qtyTv)
+            row.addView(plusBtn, LinearLayout.LayoutParams(context.dp(42), context.dp(42)))
+            c.addView(row)
+            root.addView(c)
+        }
+    }
+
+    private fun exportSheetPdf(
+        productMap: Map<String, Product>,
+        preset: BarcodeSheetPdf.GridPreset,
+        lang: String,
+        viewMode: Boolean
+    ) {
+        val items = sheetQueue.mapNotNull { (id, qty) ->
+            val p = productMap[id] ?: return@mapNotNull null
+            if (qty > 0) BarcodeSheetPdf.SheetItem(p, qty) else null
+        }
+        if (items.isEmpty()) {
+            UiKit.toast(context, I18n.pick(lang, "Add at least 1 product label first.", "আগে কমপক্ষে ১টি পণ্য বাছুন।"))
+            return
+        }
+        try {
+            val file = BarcodeSheetPdf.generateSheetPdf(context, items, preset, sheetCutLines, lang)
+            UiKit.toast(context, I18n.pick(lang, "PDF ready (${file.length() / 1024} KB)", "PDF তৈরি হয়েছে!"))
+            BarcodeSheetPdf.shareOrOpenPdf(context, file, viewMode)
+        } catch (e: Exception) {
+            UiKit.toast(context, "PDF error: ${e.message}")
+        }
+    }
+
+    private class A4MiniPreviewView(
+        context: Context,
+        private val cols: Int,
+        private val rows: Int,
+        private val filled: Int
+    ) : View(context) {
+        private val sheetPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiColors.BORDER_STRONG
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        private val filledPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#0B1F3A")
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val barPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#EAB308")
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val emptyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E2E8F0")
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+
+        override fun onMeasure(wSpec: Int, hSpec: Int) {
+            val w = MeasureSpec.getSize(wSpec)
+            setMeasuredDimension(w, context.dp(170))
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val ph = (height - context.dp(12)).toFloat()
+            val pw = ph * (595f / 842f)
+            val left = (width - pw) / 2f
+            val top = context.dp(6).toFloat()
+            canvas.drawRect(left, top, left + pw, top + ph, sheetPaint)
+            canvas.drawRect(left, top, left + pw, top + ph, borderPaint)
+
+            val mx = 5f
+            val my = 5f
+            val gx = 2.5f
+            val gy = 2f
+            val cw = (pw - mx * 2f - gx * (cols - 1)) / cols
+            val ch = (ph - my * 2f - gy * (rows - 1)) / rows
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    val idx = r * cols + c
+                    val x = left + mx + c * (cw + gx)
+                    val y = top + my + r * (ch + gy)
+                    if (idx < filled) {
+                        canvas.drawRect(x, y, x + cw, y + ch, filledPaint)
+                        canvas.drawRect(x + 2f, y + ch - 4f, x + cw - 2f, y + ch - 1.5f, barPaint)
+                    } else {
+                        canvas.drawRect(x, y, x + cw, y + ch, emptyPaint)
+                    }
+                }
+            }
         }
     }
 }

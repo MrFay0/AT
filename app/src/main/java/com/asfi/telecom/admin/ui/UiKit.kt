@@ -28,34 +28,123 @@ import com.asfi.telecom.admin.util.I18n
 import java.net.URLEncoder
 
 object UiColors {
-    val NAVY = Color.parseColor("#0B1F3A")
-    val NAVY_DEEP = Color.parseColor("#071529")
-    val NAVY_SURFACE = Color.parseColor("#163156")
-    val NAVY_SOFT = Color.parseColor("#EBF1F8")
-    val GOLD = Color.parseColor("#EAB308")
-    val GOLD_DARK = Color.parseColor("#B45309")
-    val GOLD_SOFT = Color.parseColor("#FEF3C7")
-    val CANVAS = Color.parseColor("#F4F6FA")
-    val WHITE = Color.parseColor("#FFFFFF")
-    val MUTED_BG = Color.parseColor("#EEF2F6")
-    val BORDER = Color.parseColor("#E2E8F0")
-    val BORDER_STRONG = Color.parseColor("#CBD5E1")
-    val TEXT_PRIMARY = Color.parseColor("#0F172A")
-    val TEXT_SECONDARY = Color.parseColor("#475569")
-    val TEXT_MUTED = Color.parseColor("#64748B")
-    val EMERALD = Color.parseColor("#059669")
-    val EMERALD_SOFT = Color.parseColor("#D1FAE5")
-    val EMERALD_BG = Color.parseColor("#ECFDF5")
-    val RED = Color.parseColor("#DC2626")
-    val RED_SOFT = Color.parseColor("#FEE2E2")
-    val RED_BG = Color.parseColor("#FEF2F2")
-    val ORANGE = Color.parseColor("#EA580C")
-    val ORANGE_SOFT = Color.parseColor("#FFEDD5")
-    val AMBER = Color.parseColor("#D97706")
-    val AMBER_SOFT = Color.parseColor("#FEF3C7")
-    val BLUE = Color.parseColor("#2563EB")
-    val BLUE_SOFT = Color.parseColor("#DBEAFE")
-    val SLATE_SOFT = Color.parseColor("#F1F5F9")
+    var isDark: Boolean = false
+        private set
+
+    var NAVY: Int = Color.parseColor("#0B1F3A"); private set
+    var NAVY_DEEP: Int = Color.parseColor("#071529"); private set
+    var NAVY_SURFACE: Int = Color.parseColor("#163156"); private set
+    var NAVY_SOFT: Int = Color.parseColor("#EBF1F8"); private set
+    var BTN_PRIMARY_BG: Int = Color.parseColor("#0B1F3A"); private set
+    var BTN_PRIMARY_FG: Int = Color.parseColor("#FFFFFF"); private set
+    var GOLD: Int = Color.parseColor("#EAB308"); private set
+    var GOLD_DARK: Int = Color.parseColor("#B45309"); private set
+    var GOLD_SOFT: Int = Color.parseColor("#FEF3C7"); private set
+    var GOLD_FG: Int = Color.parseColor("#0B1F3A"); private set
+    var CANVAS: Int = Color.parseColor("#F4F6FA"); private set
+    var WHITE: Int = Color.parseColor("#FFFFFF"); private set
+    var MUTED_BG: Int = Color.parseColor("#EEF2F6"); private set
+    var BORDER: Int = Color.parseColor("#E2E8F0"); private set
+    var BORDER_STRONG: Int = Color.parseColor("#CBD5E1"); private set
+    var TEXT_PRIMARY: Int = Color.parseColor("#0F172A"); private set
+    var TEXT_SECONDARY: Int = Color.parseColor("#475569"); private set
+    var TEXT_MUTED: Int = Color.parseColor("#64748B"); private set
+    var EMERALD: Int = Color.parseColor("#059669"); private set
+    var EMERALD_SOFT: Int = Color.parseColor("#D1FAE5"); private set
+    var EMERALD_BG: Int = Color.parseColor("#ECFDF5"); private set
+    var RED: Int = Color.parseColor("#DC2626"); private set
+    var RED_SOFT: Int = Color.parseColor("#FEE2E2"); private set
+    var RED_BG: Int = Color.parseColor("#FEF2F2"); private set
+    var ORANGE: Int = Color.parseColor("#EA580C"); private set
+    var ORANGE_SOFT: Int = Color.parseColor("#FFEDD5"); private set
+    var AMBER: Int = Color.parseColor("#D97706"); private set
+    var AMBER_SOFT: Int = Color.parseColor("#FEF3C7"); private set
+    var BLUE: Int = Color.parseColor("#2563EB"); private set
+    var BLUE_SOFT: Int = Color.parseColor("#DBEAFE"); private set
+    var SLATE_SOFT: Int = Color.parseColor("#F1F5F9"); private set
+
+    fun resolveDarkMode(context: Context, mode: String): Boolean {
+        return when (mode) {
+            "dark" -> true
+            "light" -> false
+            "system" -> {
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    val night = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+                    night == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                } else false
+            }
+            else -> false
+        }
+    }
+
+    fun applyTheme(dark: Boolean) {
+        isDark = dark
+        if (dark) {
+            NAVY = Color.parseColor("#E2E8F0")
+            NAVY_DEEP = Color.parseColor("#040914")
+            NAVY_SURFACE = Color.parseColor("#102442")
+            NAVY_SOFT = Color.parseColor("#172B47")
+            BTN_PRIMARY_BG = Color.parseColor("#1E3A63")
+            BTN_PRIMARY_FG = Color.parseColor("#FFFFFF")
+            GOLD = Color.parseColor("#FACC15")
+            GOLD_DARK = Color.parseColor("#EAB308")
+            GOLD_SOFT = Color.parseColor("#3B2F0B")
+            GOLD_FG = Color.parseColor("#0B1F3A")
+            CANVAS = Color.parseColor("#060D1A")
+            WHITE = Color.parseColor("#0F1B2E")
+            MUTED_BG = Color.parseColor("#16253E")
+            BORDER = Color.parseColor("#1F3352")
+            BORDER_STRONG = Color.parseColor("#334E75")
+            TEXT_PRIMARY = Color.parseColor("#F1F5F9")
+            TEXT_SECONDARY = Color.parseColor("#CBD5E1")
+            TEXT_MUTED = Color.parseColor("#94A3B8")
+            EMERALD = Color.parseColor("#34D399")
+            EMERALD_SOFT = Color.parseColor("#0A3327")
+            EMERALD_BG = Color.parseColor("#08261D")
+            RED = Color.parseColor("#F87171")
+            RED_SOFT = Color.parseColor("#42171B")
+            RED_BG = Color.parseColor("#2E1115")
+            ORANGE = Color.parseColor("#FB923C")
+            ORANGE_SOFT = Color.parseColor("#3D1F0D")
+            AMBER = Color.parseColor("#FBBF24")
+            AMBER_SOFT = Color.parseColor("#3B2F0B")
+            BLUE = Color.parseColor("#60A5FA")
+            BLUE_SOFT = Color.parseColor("#132B4F")
+            SLATE_SOFT = Color.parseColor("#182740")
+        } else {
+            NAVY = Color.parseColor("#0B1F3A")
+            NAVY_DEEP = Color.parseColor("#071529")
+            NAVY_SURFACE = Color.parseColor("#163156")
+            NAVY_SOFT = Color.parseColor("#EBF1F8")
+            BTN_PRIMARY_BG = Color.parseColor("#0B1F3A")
+            BTN_PRIMARY_FG = Color.parseColor("#FFFFFF")
+            GOLD = Color.parseColor("#EAB308")
+            GOLD_DARK = Color.parseColor("#B45309")
+            GOLD_SOFT = Color.parseColor("#FEF3C7")
+            GOLD_FG = Color.parseColor("#0B1F3A")
+            CANVAS = Color.parseColor("#F4F6FA")
+            WHITE = Color.parseColor("#FFFFFF")
+            MUTED_BG = Color.parseColor("#EEF2F6")
+            BORDER = Color.parseColor("#E2E8F0")
+            BORDER_STRONG = Color.parseColor("#CBD5E1")
+            TEXT_PRIMARY = Color.parseColor("#0F172A")
+            TEXT_SECONDARY = Color.parseColor("#475569")
+            TEXT_MUTED = Color.parseColor("#64748B")
+            EMERALD = Color.parseColor("#059669")
+            EMERALD_SOFT = Color.parseColor("#D1FAE5")
+            EMERALD_BG = Color.parseColor("#ECFDF5")
+            RED = Color.parseColor("#DC2626")
+            RED_SOFT = Color.parseColor("#FEE2E2")
+            RED_BG = Color.parseColor("#FEF2F2")
+            ORANGE = Color.parseColor("#EA580C")
+            ORANGE_SOFT = Color.parseColor("#FFEDD5")
+            AMBER = Color.parseColor("#D97706")
+            AMBER_SOFT = Color.parseColor("#FEF3C7")
+            BLUE = Color.parseColor("#2563EB")
+            BLUE_SOFT = Color.parseColor("#DBEAFE")
+            SLATE_SOFT = Color.parseColor("#F1F5F9")
+        }
+    }
 }
 
 fun Context.dp(value: Int): Int =
@@ -238,10 +327,10 @@ object UiKit {
     }
 
     fun goldBtn(context: Context, label: String, minHeightDp: Int = 48, onClick: () -> Unit): TextView =
-        safeButton(context, label, UiColors.GOLD, UiColors.NAVY, minHeightDp = minHeightDp, onClick = onClick)
+        safeButton(context, label, UiColors.GOLD, UiColors.GOLD_FG, minHeightDp = minHeightDp, onClick = onClick)
 
     fun navyBtn(context: Context, label: String, minHeightDp: Int = 48, onClick: () -> Unit): TextView =
-        safeButton(context, label, UiColors.NAVY, UiColors.WHITE, minHeightDp = minHeightDp, onClick = onClick)
+        safeButton(context, label, UiColors.BTN_PRIMARY_BG, UiColors.BTN_PRIMARY_FG, minHeightDp = minHeightDp, onClick = onClick)
 
     fun softBtn(context: Context, label: String, bgColor: Int, textColor: Int, minHeightDp: Int = 44, onClick: () -> Unit): TextView =
         safeButton(context, label, bgColor, textColor, 0, minHeightDp = minHeightDp, sizeSp = 12f, radiusDp = 10, onClick = onClick)
@@ -257,14 +346,14 @@ object UiKit {
             text = label
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(if (active) UiColors.WHITE else UiColors.TEXT_SECONDARY)
+            setTextColor(if (active) UiColors.BTN_PRIMARY_FG else UiColors.TEXT_SECONDARY)
             typeface = AppFonts.display
             paint.isFakeBoldText = active
             setCompatBackground(
                 roundedBg(
                     context,
-                    if (active) UiColors.NAVY else UiColors.WHITE,
-                    if (active) UiColors.NAVY else UiColors.BORDER,
+                    if (active) UiColors.BTN_PRIMARY_BG else UiColors.WHITE,
+                    if (active) UiColors.BTN_PRIMARY_BG else UiColors.BORDER,
                     1,
                     20
                 )
@@ -409,12 +498,104 @@ object UiKit {
     }
 
     fun confirmDelete(context: Context, lang: String, itemName: String, onConfirm: () -> Unit) {
-        AlertDialog.Builder(context)
-            .setTitle(I18n.pick(lang, "Delete?", "মুছে ফেলবেন?"))
-            .setMessage(I18n.pick(lang, "Remove \"$itemName\"?", "\"$itemName\" মুছে ফেলতে চান?"))
-            .setPositiveButton(I18n.pick(lang, "Delete", "মুছুন")) { _, _ -> onConfirm() }
-            .setNegativeButton(I18n.pick(lang, "Cancel", "বাতিল"), null)
-            .show()
+        showThemedDialog(
+            context = context,
+            title = I18n.pick(lang, "Delete?", "মুছে ফেলবেন?"),
+            message = I18n.pick(lang, "Remove \"$itemName\"?", "\"$itemName\" মুছে ফেলতে চান?"),
+            positiveLabel = I18n.pick(lang, "Delete", "মুছুন"),
+            negativeLabel = I18n.pick(lang, "Cancel", "বাতিল"),
+            dangerPositive = true,
+            lang = lang,
+            onPositive = onConfirm
+        )
+    }
+
+    /**
+     * Branded, dark-mode-safe Dialog using bundled fonts (prevents stylized system theme fonts).
+     */
+    fun showThemedDialog(
+        context: Context,
+        title: String,
+        message: String? = null,
+        bodyView: View? = null,
+        positiveLabel: String? = null,
+        negativeLabel: String? = null,
+        neutralLabel: String? = null,
+        dangerPositive: Boolean = false,
+        cancelable: Boolean = true,
+        lang: String = "en",
+        onPositive: (() -> Unit)? = null,
+        onNegative: (() -> Unit)? = null,
+        onNeutral: (() -> Unit)? = null
+    ): android.app.Dialog {
+        val dlg = android.app.Dialog(context)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dlg.setCancelable(cancelable)
+
+        val shell = vBox(context, 18).apply {
+            setCompatBackground(roundedBg(context, UiColors.WHITE, UiColors.BORDER_STRONG, 1, 18))
+        }
+        shell.addView(text(context, title, 16.5f, UiColors.NAVY, bold = true, lang = lang))
+        if (!message.isNullOrEmpty()) {
+            shell.addSpace(context, 8)
+            shell.addView(text(context, message, 13f, UiColors.TEXT_SECONDARY, lang = lang))
+        }
+        if (bodyView != null) {
+            shell.addSpace(context, 10)
+            shell.addView(bodyView)
+        }
+
+        if (positiveLabel != null || negativeLabel != null || neutralLabel != null) {
+            shell.addSpace(context, 14)
+            val btnRow = hBox(context, Gravity.END or Gravity.CENTER_VERTICAL)
+            if (neutralLabel != null) {
+                btnRow.addView(
+                    safeButton(context, neutralLabel, UiColors.MUTED_BG, UiColors.TEXT_SECONDARY, 0, minHeightDp = 42, sizeSp = 12f, radiusDp = 10) {
+                        dlg.dismiss()
+                        onNeutral?.invoke()
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        rightMargin = context.dp(6)
+                    }
+                )
+            }
+            if (negativeLabel != null) {
+                btnRow.addView(
+                    safeButton(context, negativeLabel, UiColors.WHITE, UiColors.TEXT_PRIMARY, UiColors.BORDER_STRONG, minHeightDp = 42, sizeSp = 12f, radiusDp = 10) {
+                        dlg.dismiss()
+                        onNegative?.invoke()
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        rightMargin = if (positiveLabel != null) context.dp(6) else 0
+                    }
+                )
+            }
+            if (positiveLabel != null) {
+                val pBg = if (dangerPositive) UiColors.RED else UiColors.GOLD
+                val pFg = if (dangerPositive) android.graphics.Color.WHITE else UiColors.GOLD_FG
+                btnRow.addView(
+                    safeButton(context, positiveLabel, pBg, pFg, 0, minHeightDp = 42, sizeSp = 12f, radiusDp = 10) {
+                        dlg.dismiss()
+                        onPositive?.invoke()
+                    }
+                )
+            }
+            shell.addView(btnRow)
+        }
+
+        val outer = android.widget.FrameLayout(context).apply {
+            setPadding(context.dp(18), context.dp(18), context.dp(18), context.dp(18))
+            addView(shell, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        dlg.setContentView(outer)
+        dlg.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            val dm = context.resources.displayMetrics
+            val maxW = minOf((dm.widthPixels * 0.94f).toInt(), context.dp(520))
+            setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dlg.show()
+        return dlg
     }
 }
 
@@ -570,6 +751,68 @@ class AppIconView(
                 canvas.drawCircle(ox + s * 0.50f, oy + s * 0.34f, s * 0.14f, stroke)
                 val arc = RectF(ox + s * 0.22f, oy + s * 0.52f, ox + s * 0.78f, oy + s * 0.96f)
                 canvas.drawArc(arc, 180f, 180f, false, stroke)
+            }
+            "lock" -> {
+                val body = RectF(ox + s * 0.22f, oy + s * 0.44f, ox + s * 0.78f, oy + s * 0.84f)
+                canvas.drawRoundRect(body, s * 0.08f, s * 0.08f, stroke)
+                val shackle = RectF(ox + s * 0.32f, oy + s * 0.18f, ox + s * 0.68f, oy + s * 0.58f)
+                canvas.drawArc(shackle, 180f, 180f, false, stroke)
+                canvas.drawCircle(ox + s * 0.50f, oy + s * 0.64f, s * 0.06f, fill)
+            }
+            "moon" -> {
+                val outer = RectF(ox + s * 0.20f, oy + s * 0.20f, ox + s * 0.80f, oy + s * 0.80f)
+                canvas.drawArc(outer, 40f, 240f, false, stroke)
+                val inner = RectF(ox + s * 0.36f, oy + s * 0.22f, ox + s * 0.82f, oy + s * 0.68f)
+                canvas.drawArc(inner, 100f, 160f, false, stroke)
+            }
+            "sun" -> {
+                canvas.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.18f, stroke)
+                val angles = floatArrayOf(0f, 45f, 90f, 135f, 180f, 225f, 270f, 315f)
+                for (ang in angles) {
+                    val rad = Math.toRadians(ang.toDouble())
+                    val x1 = ox + s * (0.50f + 0.28f * kotlin.math.cos(rad).toFloat())
+                    val y1 = oy + s * (0.50f + 0.28f * kotlin.math.sin(rad).toFloat())
+                    val x2 = ox + s * (0.50f + 0.38f * kotlin.math.cos(rad).toFloat())
+                    val y2 = oy + s * (0.50f + 0.38f * kotlin.math.sin(rad).toFloat())
+                    canvas.drawLine(x1, y1, x2, y2, stroke)
+                }
+            }
+            "pdf" -> {
+                val doc = RectF(ox + s * 0.22f, oy + s * 0.14f, ox + s * 0.78f, oy + s * 0.86f)
+                canvas.drawRoundRect(doc, s * 0.08f, s * 0.08f, stroke)
+                canvas.drawLine(ox + s * 0.33f, oy + s * 0.40f, ox + s * 0.67f, oy + s * 0.40f, accent)
+                canvas.drawLine(ox + s * 0.33f, oy + s * 0.54f, ox + s * 0.67f, oy + s * 0.54f, stroke)
+                canvas.drawLine(ox + s * 0.33f, oy + s * 0.68f, ox + s * 0.56f, oy + s * 0.68f, stroke)
+            }
+            "backup" -> {
+                val base = RectF(ox + s * 0.18f, oy + s * 0.56f, ox + s * 0.82f, oy + s * 0.82f)
+                canvas.drawRoundRect(base, s * 0.08f, s * 0.08f, stroke)
+                canvas.drawLine(ox + s * 0.50f, oy + s * 0.18f, ox + s * 0.50f, oy + s * 0.60f, stroke)
+                canvas.drawLine(ox + s * 0.36f, oy + s * 0.46f, ox + s * 0.50f, oy + s * 0.62f, stroke)
+                canvas.drawLine(ox + s * 0.64f, oy + s * 0.46f, ox + s * 0.50f, oy + s * 0.62f, stroke)
+            }
+            "shield" -> {
+                path.moveTo(ox + s * 0.50f, oy + s * 0.14f)
+                path.lineTo(ox + s * 0.80f, oy + s * 0.28f)
+                path.lineTo(ox + s * 0.74f, oy + s * 0.62f)
+                path.lineTo(ox + s * 0.50f, oy + s * 0.86f)
+                path.lineTo(ox + s * 0.26f, oy + s * 0.62f)
+                path.lineTo(ox + s * 0.20f, oy + s * 0.28f)
+                path.close()
+                canvas.drawPath(path, stroke)
+                canvas.drawLine(ox + s * 0.38f, oy + s * 0.50f, ox + s * 0.47f, oy + s * 0.60f, accent)
+                canvas.drawLine(ox + s * 0.47f, oy + s * 0.60f, ox + s * 0.64f, oy + s * 0.40f, accent)
+            }
+            "person" -> {
+                canvas.drawCircle(ox + s * 0.50f, oy + s * 0.33f, s * 0.15f, stroke)
+                val arc = RectF(ox + s * 0.20f, oy + s * 0.56f, ox + s * 0.80f, oy + s * 0.96f)
+                canvas.drawArc(arc, 180f, 180f, false, stroke)
+            }
+            "call" -> {
+                val r = RectF(ox + s * 0.20f, oy + s * 0.20f, ox + s * 0.80f, oy + s * 0.80f)
+                canvas.drawArc(r, 110f, 140f, false, stroke)
+                canvas.drawCircle(ox + s * 0.36f, oy + s * 0.28f, s * 0.06f, fill)
+                canvas.drawCircle(ox + s * 0.36f, oy + s * 0.72f, s * 0.06f, fill)
             }
             else -> {
                 canvas.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.28f, stroke)

@@ -74,12 +74,13 @@ object UpdateDialog {
 
     fun checkInteractive(activity: Activity, prefs: SessionPrefs) {
         val lang = prefs.lang
-        val checkingDlg = AlertDialog.Builder(activity)
-            .setTitle(I18n.pick(lang, "Checking for Updates", "আপডেট যাচাই হচ্ছে"))
-            .setMessage(I18n.pick(lang, "Contacting GitHub Releases...", "GitHub Release চেক করা হচ্ছে..."))
-            .setCancelable(true)
-            .create()
-        checkingDlg.show()
+        val checkingDlg = UiKit.showThemedDialog(
+            context = activity,
+            title = I18n.pick(lang, "Checking for Updates", "আপডেট যাচাই হচ্ছে"),
+            message = I18n.pick(lang, "Contacting GitHub Releases...", "GitHub Release চেক করা হচ্ছে..."),
+            cancelable = true,
+            lang = lang
+        )
 
         executor.execute {
             val result = AppUpdateChecker.checkLatestRelease(
@@ -98,33 +99,34 @@ object UpdateDialog {
                         showUpdateAvailable(activity, prefs, result.release)
                     }
                     is AppUpdateChecker.CheckResult.UpToDate -> {
-                        AlertDialog.Builder(activity)
-                            .setTitle(I18n.pick(lang, "You're Up to Date", "আপডেট করা আছে"))
-                            .setMessage(
-                                I18n.pick(
-                                    lang,
-                                    "Current version v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) is the latest release.",
-                                    "বর্তমান ভার্সন v${BuildConfig.VERSION_NAME} সর্বশেষ আপডেট।"
-                                )
-                            )
-                            .setPositiveButton(I18n.pick(lang, "OK", "ঠিক আছে"), null)
-                            .show()
+                        UiKit.showThemedDialog(
+                            context = activity,
+                            title = I18n.pick(lang, "You're Up to Date", "আপডেট করা আছে"),
+                            message = I18n.pick(
+                                lang,
+                                "Current version v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) is the latest release.",
+                                "বর্তমান ভার্সন v${BuildConfig.VERSION_NAME} সর্বশেষ আপডেট।"
+                            ),
+                            positiveLabel = I18n.pick(lang, "OK", "ঠিক আছে"),
+                            lang = lang
+                        )
                     }
                     is AppUpdateChecker.CheckResult.Error -> {
-                        AlertDialog.Builder(activity)
-                            .setTitle(I18n.pick(lang, "Update Check Failed", "আপডেট চেক ব্যর্থ"))
-                            .setMessage(
-                                I18n.pick(
-                                    lang,
-                                    "Could not reach GitHub Releases (${result.message}).\nOn older Android 4.1.2 devices, open GitHub manually if HTTPS fails.",
-                                    "GitHub এ সংযোগ করা যায়নি (${result.message})।"
-                                )
-                            )
-                            .setPositiveButton(I18n.pick(lang, "Open GitHub", "GitHub খুলুন")) { _, _ ->
+                        UiKit.showThemedDialog(
+                            context = activity,
+                            title = I18n.pick(lang, "Update Check Failed", "আপডেট চেক ব্যর্থ"),
+                            message = I18n.pick(
+                                lang,
+                                "Could not check GitHub Releases (${result.message}).\n\nIf this keeps happening, check your internet or make sure the GitHub repository (${BuildConfig.GITHUB_REPO}) is Public.",
+                                "GitHub এ সংযোগ করা যায়নি (${result.message})। ইন্টারনেট বা রিপোজিটরি সেটিংস যাচাই করুন।"
+                            ),
+                            positiveLabel = I18n.pick(lang, "Open GitHub", "GitHub খুলুন"),
+                            negativeLabel = I18n.pick(lang, "Close", "বন্ধ"),
+                            lang = lang,
+                            onPositive = {
                                 openUrl(activity, "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest")
                             }
-                            .setNegativeButton(I18n.pick(lang, "Close", "বন্ধ"), null)
-                            .show()
+                        )
                     }
                 }
             }
@@ -133,7 +135,7 @@ object UpdateDialog {
 
     private fun showUpdateAvailable(activity: Activity, prefs: SessionPrefs, rel: AppUpdateChecker.ReleaseInfo) {
         val lang = prefs.lang
-        val box = UiKit.vBox(activity, 16)
+        val box = UiKit.vBox(activity, 4)
 
         val verRow = UiKit.hBox(activity)
         verRow.addView(UiKit.badge(activity, "v${BuildConfig.VERSION_NAME}", UiColors.SLATE_SOFT, UiColors.TEXT_SECONDARY, mono = true))
@@ -142,7 +144,7 @@ object UpdateDialog {
         val sizeStr = AppUpdateChecker.formatSizeMb(rel.apkSizeBytes)
         if (sizeStr.isNotEmpty()) {
             verRow.addHSpace(activity, 6)
-            verRow.addView(UiKit.badge(activity, sizeStr, UiColors.GOLD_SOFT, UiColors.NAVY, mono = true))
+            verRow.addView(UiKit.badge(activity, sizeStr, UiColors.GOLD_SOFT, UiColors.GOLD_FG, mono = true))
         }
         box.addView(verRow)
 
@@ -167,25 +169,24 @@ object UpdateDialog {
             })
         }
 
-        val builder = AlertDialog.Builder(activity)
-            .setTitle(I18n.pick(lang, "New Update Available!", "নতুন আপডেট এসেছে!"))
-            .setView(box)
-            .setNegativeButton(I18n.pick(lang, "Later", "পরে"), null)
-            .setNeutralButton(I18n.pick(lang, "Skip", "বাদ দিন")) { _, _ ->
+        val hasApk = rel.apkDownloadUrl.isNotEmpty()
+        UiKit.showThemedDialog(
+            context = activity,
+            title = I18n.pick(lang, "New Update Available!", "নতুন আপডেট এসেছে!"),
+            bodyView = box,
+            positiveLabel = if (hasApk) I18n.pick(lang, "Update Now", "আপডেট করুন") else I18n.pick(lang, "Open Release", "রিলিজ খুলুন"),
+            negativeLabel = I18n.pick(lang, "Later", "পরে"),
+            neutralLabel = I18n.pick(lang, "Skip", "বাদ দিন"),
+            lang = lang,
+            onPositive = {
+                if (hasApk) startDownloadAndInstall(activity, prefs, rel)
+                else openUrl(activity, rel.releasePageUrl)
+            },
+            onNeutral = {
                 prefs.skippedUpdateTag = rel.tagName
                 UiKit.toast(activity, I18n.pick(lang, "Skipped ${rel.tagName}", "${rel.tagName} বাদ দেওয়া হয়েছে"))
             }
-
-        if (rel.apkDownloadUrl.isNotEmpty()) {
-            builder.setPositiveButton(I18n.pick(lang, "Update Now", "আপডেট করুন")) { _, _ ->
-                startDownloadAndInstall(activity, prefs, rel)
-            }
-        } else {
-            builder.setPositiveButton(I18n.pick(lang, "Open Release", "রিলিজ খুলুন")) { _, _ ->
-                openUrl(activity, rel.releasePageUrl)
-            }
-        }
-        builder.show()
+        )
     }
 
     private fun startDownloadAndInstall(activity: Activity, prefs: SessionPrefs, rel: AppUpdateChecker.ReleaseInfo) {

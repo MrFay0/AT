@@ -3,6 +3,7 @@ package com.asfi.telecom.admin.data
 import com.asfi.telecom.admin.model.CashClosing
 import com.asfi.telecom.admin.model.Coupon
 import com.asfi.telecom.admin.model.CustomerDue
+import com.asfi.telecom.admin.model.CustomerRecord
 import com.asfi.telecom.admin.model.Deal
 import com.asfi.telecom.admin.model.FormatUtil
 import com.asfi.telecom.admin.model.Order
@@ -629,4 +630,26 @@ object JsonCodec {
             else -> JSONObject().put("stringValue", value.toString())
         }
     }
+
+    fun customerToJson(c: CustomerRecord): JSONObject = JSONObject().apply {
+        put("id", c.id)
+        put("displayName", c.displayName)
+        put("phone", c.phone)
+        put("altPhone", c.altPhone)
+        put("address", c.address)
+        put("notes", c.notes)
+        put("creditLimit", c.creditLimit)
+        put("updatedAt", c.updatedAtIso)
+    }
+
+    fun customerFromJson(j: JSONObject, idFallback: String = ""): CustomerRecord = CustomerRecord(
+        id = j.optString("id", idFallback),
+        displayName = j.optString("displayName", ""),
+        phone = j.optString("phone", ""),
+        altPhone = j.optString("altPhone", ""),
+        address = j.optString("address", ""),
+        notes = j.optString("notes", ""),
+        creditLimit = j.optDouble("creditLimit", 0.0),
+        updatedAtIso = j.optString("updatedAt", FormatUtil.nowIsoTimestamp())
+    )
 }

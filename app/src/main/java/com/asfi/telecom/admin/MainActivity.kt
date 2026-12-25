@@ -1,8 +1,8 @@
 package com.asfi.telecom.admin
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -16,19 +16,23 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.asfi.telecom.admin.net.AutoSyncManager
 import com.asfi.telecom.admin.ui.AppIconView
 import com.asfi.telecom.admin.ui.BarcodeScannerActivity
 import com.asfi.telecom.admin.ui.CashClosingScreen
 import com.asfi.telecom.admin.ui.CatalogOrdersScreen
 import com.asfi.telecom.admin.ui.CloudSyncDialog
+import com.asfi.telecom.admin.ui.CustomersScreen
 import com.asfi.telecom.admin.ui.DuesScreen
 import com.asfi.telecom.admin.ui.ExpensesScreen
 import com.asfi.telecom.admin.ui.FlexiloadScreen
 import com.asfi.telecom.admin.ui.InventoryScreen
 import com.asfi.telecom.admin.ui.OffersDealsScreen
 import com.asfi.telecom.admin.ui.OverviewScreen
+import com.asfi.telecom.admin.ui.PinLockView
 import com.asfi.telecom.admin.ui.RestockBarcodesScreen
 import com.asfi.telecom.admin.ui.SalesPosScreen
+import com.asfi.telecom.admin.ui.SettingsScreen
 import com.asfi.telecom.admin.ui.StaffAccessScreen
 import com.asfi.telecom.admin.ui.UiColors
 import com.asfi.telecom.admin.ui.UiKit
@@ -38,6 +42,7 @@ import com.asfi.telecom.admin.ui.gradientBg
 import com.asfi.telecom.admin.ui.roundedBg
 import com.asfi.telecom.admin.ui.setCompatBackground
 import com.asfi.telecom.admin.util.I18n
+import com.asfi.telecom.admin.util.PinManager
 
 class MainActivity : Activity() {
     companion object {
@@ -48,17 +53,22 @@ class MainActivity : Activity() {
     }
 
     private lateinit var app: AsfiAdminApp
-    private var activeTab = "overview" // overview, inventory, sales, dues, restock, expenses, flexiload, closing, catalog, offers, staff
+    private var activeTab = "overview"
 
-    private lateinit var rootLayout: LinearLayout
+    private lateinit var outerFrame: FrameLayout
+    private lateinit var appShell: LinearLayout
     private lateinit var headerContainer: LinearLayout
+    private lateinit var bodyRow: LinearLayout
+    private lateinit var railContainer: LinearLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var bottomNavContainer: LinearLayout
+    private lateinit var bottomDivider: View
 
     private lateinit var overviewScreen: OverviewScreen
     private lateinit var inventoryScreen: InventoryScreen
     private lateinit var salesScreen: SalesPosScreen
     private lateinit var duesScreen: DuesScreen
+    private lateinit var customersScreen: CustomersScreen
     private lateinit var expensesScreen: ExpensesScreen
     private lateinit var flexiloadScreen: FlexiloadScreen
     private lateinit var closingScreen: CashClosingScreen
@@ -66,10 +76,16 @@ class MainActivity : Activity() {
     private lateinit var restockScreen: RestockBarcodesScreen
     private lateinit var offersScreen: OffersDealsScreen
     private lateinit var staffScreen: StaffAccessScreen
+    private lateinit var settingsScreen: SettingsScreen
+
+    private var lastTopInset = 0
+    private var lastBottomInset = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as AsfiAdminApp
+        PinManager.ensureDefaultPin(app.prefs)
+        UiColors.applyTheme(UiColors.resolveDarkMode(this, app.prefs.themeMode))
 
         if (!app.prefs.seededLocal) {
             app.db.seedStarterIfEmpty(queueSync = false)
@@ -97,6 +113,10 @@ class MainActivity : Activity() {
             launchScanner(REQ_SCAN_POS, I18n.pick(app.prefs.lang, "Scan for POS", "POS এর জন্য স্ক্যান"))
         }
         duesScreen = DuesScreen(this, app.db, app.prefs, refresh)
+        customersScreen = CustomersScreen(this, app.db, app.prefs, refresh) {
+            activeTab = "dues"
+            renderAll()
+        }
         expensesScreen = ExpensesScreen(this, app.db, app.prefs, refresh)
         flexiloadScreen = FlexiloadScreen(this, app.db, app.prefs, refresh)
         closingScreen = CashClosingScreen(this, app.db, app.prefs, refresh)
@@ -106,8 +126,21 @@ class MainActivity : Activity() {
         }
         offersScreen = OffersDealsScreen(this, app.db, app.prefs, refresh)
         staffScreen = StaffAccessScreen(this, app.db, app.prefs, refresh)
+        settingsScreen = SettingsScreen(
+            activity = this,
+            db = app.db,
+            prefs = app.prefs,
+            onThemeChanged = { renderAll() },
+            onLockNow = {
+                PinManager.lock(app.prefs)
+                renderLockOrApp()
+            },
+            onDataChanged = refresh
+        )
 
-        rootLayout = LinearLayout(this).apply {
+        outerFrame = FrameLayout(this)
+
+        appShell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(UiColors.CANVAS)
         }
@@ -115,44 +148,86 @@ class MainActivity : Activity() {
         headerContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setCompatBackground(gradientBg(this@MainActivity, UiColors.NAVY_DEEP, UiColors.NAVY_SURFACE, 0))
-        }
-        contentContainer = FrameLayout(this)
-        bottomNavContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(UiColors.WHITE)
         }
 
-        rootLayout.addView(headerContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        rootLayout.addView(View(this).apply {
+        bodyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        railContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        contentContainer = FrameLayout(this)
+
+        bodyRow.addView(railContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bodyRow.addView(contentContainer, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+        bottomDivider = View(this)
+        bottomNavContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        appShell.addView(headerContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        appShell.addView(View(this).apply {
             setBackgroundColor(UiColors.GOLD)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
         })
-        rootLayout.addView(contentContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        rootLayout.addView(View(this).apply {
-            setBackgroundColor(UiColors.BORDER)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-        })
-        rootLayout.addView(bottomNavContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        appShell.addView(bodyRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        appShell.addView(bottomDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        appShell.addView(bottomNavContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         if (Build.VERSION.SDK_INT >= 20) {
-            rootLayout.setOnApplyWindowInsetsListener { _, insets ->
-                val top = getTopInset(insets)
-                val bottom = getBottomInset(insets)
-                headerContainer.setPadding(dp(12), top + dp(10), dp(10), dp(10))
-                bottomNavContainer.setPadding(dp(6), dp(6), dp(6), bottom + dp(6))
+            outerFrame.setOnApplyWindowInsetsListener { _, insets ->
+                lastTopInset = getTopInset(insets)
+                lastBottomInset = getBottomInset(insets)
+                applyInsets()
                 insets
             }
         } else {
-            headerContainer.setPadding(dp(12), dp(10), dp(10), dp(10))
-            bottomNavContainer.setPadding(dp(6), dp(6), dp(6), dp(6))
+            applyInsets()
         }
 
-        setContentView(rootLayout)
-        renderAll()
+        setContentView(outerFrame)
 
-        // Silently check GitHub Releases for a newer APK on launch (cooldown-throttled)
-        UpdateDialog.checkSilentlyOnLaunch(this, app.prefs)
+        app.autoSync.onStateChanged = { _, dataChanged ->
+            if (!isFinishing && app.prefs.unlockedRole != "locked") {
+                if (dataChanged) renderAll() else renderHeader(currentWidthDp())
+            }
+        }
+
+        // Require PIN on every cold start
+        PinManager.lock(app.prefs)
+        renderLockOrApp()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (PinManager.shouldRelockAfterBackground(app.prefs) && app.prefs.unlockedRole != "locked") {
+            PinManager.lock(app.prefs)
+            renderLockOrApp()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        app.prefs.lastBackgroundMs = System.currentTimeMillis()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        UiColors.applyTheme(UiColors.resolveDarkMode(this, app.prefs.themeMode))
+        renderLockOrApp()
+    }
+
+    private fun currentWidthDp(): Int {
+        val dm = resources.displayMetrics
+        return if (dm.density > 0f) (dm.widthPixels / dm.density).toInt() else 360
+    }
+
+    private fun applyInsets() {
+        headerContainer.setPadding(dp(12), lastTopInset + dp(10), dp(10), dp(10))
+        bottomNavContainer.setPadding(dp(6), dp(6), dp(6), lastBottomInset + dp(6))
     }
 
     @Suppress("DEPRECATION")
@@ -167,13 +242,55 @@ class MainActivity : Activity() {
             insets.getInsets(WindowInsets.Type.navigationBars()).bottom
         } else insets.systemWindowInsetBottom
 
-    private fun renderAll() {
-        renderHeader()
-        renderContent()
-        renderBottomNav()
+    private fun renderLockOrApp() {
+        outerFrame.removeAllViews()
+        if (app.prefs.unlockedRole == "locked") {
+            val lockView = PinLockView(this, app.prefs) {
+                app.prefs.lastBackgroundMs = System.currentTimeMillis()
+                renderLockOrApp()
+                // Run silent update check & cloud auto-sync only AFTER unlock & first frame
+                UpdateDialog.checkSilentlyOnLaunch(this, app.prefs)
+                app.autoSync.syncOnLaunchIfNeeded()
+            }.build()
+            outerFrame.addView(lockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        } else {
+            outerFrame.addView(appShell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            applyInsets()
+            renderAll()
+        }
     }
 
-    private fun renderHeader() {
+    private fun renderAll() {
+        if (app.prefs.unlockedRole == "locked") {
+            renderLockOrApp()
+            return
+        }
+        appShell.setBackgroundColor(UiColors.CANVAS)
+        headerContainer.setCompatBackground(gradientBg(this, UiColors.NAVY_DEEP, UiColors.NAVY_SURFACE, 0))
+        bottomDivider.setBackgroundColor(UiColors.BORDER)
+        bottomNavContainer.setBackgroundColor(UiColors.WHITE)
+        railContainer.setBackgroundColor(UiColors.WHITE)
+
+        val widthDp = currentWidthDp()
+        val useRail = widthDp >= 600
+        val expandedRail = widthDp >= 840
+
+        renderHeader(widthDp)
+        renderContent(widthDp)
+        if (useRail) {
+            railContainer.visibility = View.VISIBLE
+            bottomNavContainer.visibility = View.GONE
+            bottomDivider.visibility = View.GONE
+            renderNavigationRail(expandedRail)
+        } else {
+            railContainer.visibility = View.GONE
+            bottomNavContainer.visibility = View.VISIBLE
+            bottomDivider.visibility = View.VISIBLE
+            renderBottomNav()
+        }
+    }
+
+    private fun renderHeader(widthDp: Int) {
         val lang = app.prefs.lang
         headerContainer.removeAllViews()
 
@@ -184,18 +301,33 @@ class MainActivity : Activity() {
         headerContainer.addView(icon)
 
         val titleBox = UiKit.vBox(this)
-        titleBox.addView(UiKit.text(this, I18n.pick(lang, "Asfi Telecom", "আসফি টেলিকম"), 15.5f, UiColors.WHITE, bold = true, lang = lang, maxLines = 1))
-        val sub = if (app.prefs.isCloudSignedIn) {
-            I18n.pick(lang, "Cloud Connected", "ক্লাউড সংযুক্ত")
-        } else {
-            val q = app.db.pendingSyncCount()
-            if (q > 0) "Offline · $q queued" else I18n.pick(lang, "Offline Ready", "অফলাইন প্রস্তুত")
+        titleBox.addView(UiKit.text(this, I18n.pick(lang, "Asfi Telecom", "আসফি টেলিকম"), 15.5f, Color.WHITE, bold = true, lang = lang, maxLines = 1))
+        val pending = app.db.pendingSyncCount()
+        val sub = when {
+            app.autoSync.state == AutoSyncManager.SyncState.SYNCING -> I18n.pick(lang, "Syncing...", "সিঙ্ক হচ্ছে...")
+            app.autoSync.state == AutoSyncManager.SyncState.OFFLINE -> I18n.pick(lang, "Offline · $pending queued", "অফলাইন · $pending বাকি")
+            app.autoSync.state == AutoSyncManager.SyncState.ERROR -> I18n.pick(lang, "Sync issue · tap icon", "সিঙ্ক সমস্যা")
+            pending > 0 -> "$pending queued"
+            else -> I18n.pick(lang, "Synced · Ready", "প্রস্তুত")
         }
         titleBox.addView(UiKit.text(this, sub, 10.5f, UiColors.GOLD, lang = lang, maxLines = 1))
         headerContainer.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
+        // Theme toggle button (visible directly on wider phones/tablets; also inside Settings & More)
+        if (widthDp >= 410) {
+            val themeBtn = AppIconView(this, if (UiColors.isDark) "sun" else "moon", UiColors.GOLD).apply {
+                setCompatBackground(roundedBg(this@MainActivity, UiColors.NAVY_SURFACE, 0, 0, 10))
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(6) }
+                isClickable = true
+                contentDescription = I18n.pick(lang, "Toggle Theme", "থিম পরিবর্তন")
+                setOnClickListener { toggleThemeQuick() }
+            }
+            headerContainer.addView(themeBtn)
+        }
+
         // Quick Barcode Scanner icon button
-        val scanBtn = AppIconView(this, "barcode", UiColors.WHITE, UiColors.GOLD).apply {
+        val scanBtn = AppIconView(this, "barcode", Color.WHITE, UiColors.GOLD).apply {
             setCompatBackground(roundedBg(this@MainActivity, UiColors.NAVY_SURFACE, UiColors.GOLD, 1, 10))
             setPadding(dp(10), dp(10), dp(10), dp(10))
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(6) }
@@ -208,14 +340,20 @@ class MainActivity : Activity() {
         headerContainer.addView(scanBtn)
 
         // Cloud Sync icon button
-        val syncBtn = AppIconView(this, "sync", if (app.prefs.isCloudSignedIn) Color.parseColor("#6EE7B7") else UiColors.GOLD).apply {
+        val syncColor = when (app.autoSync.state) {
+            AutoSyncManager.SyncState.SYNCING -> Color.parseColor("#60A5FA")
+            AutoSyncManager.SyncState.ERROR -> Color.parseColor("#FCA5A5")
+            AutoSyncManager.SyncState.IDLE -> Color.parseColor("#6EE7B7")
+            else -> UiColors.GOLD
+        }
+        val syncBtn = AppIconView(this, "sync", syncColor).apply {
             setCompatBackground(roundedBg(this@MainActivity, UiColors.NAVY_SURFACE, 0, 0, 10))
             setPadding(dp(11), dp(11), dp(11), dp(11))
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(6) }
             isClickable = true
             contentDescription = I18n.pick(lang, "Cloud Sync", "ক্লাউড সিঙ্ক")
             setOnClickListener {
-                CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.cloud) { renderAll() }
+                CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.autoSync) { renderAll() }
             }
         }
         headerContainer.addView(syncBtn)
@@ -225,7 +363,7 @@ class MainActivity : Activity() {
             text = if (lang == "bn") "EN" else "বাং"
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(UiColors.NAVY)
+            setTextColor(UiColors.GOLD_FG)
             typeface = AppFonts.display
             paint.isFakeBoldText = true
             setCompatBackground(roundedBg(this@MainActivity, UiColors.GOLD, 0, 0, 10))
@@ -239,13 +377,22 @@ class MainActivity : Activity() {
         headerContainer.addView(langBtn)
     }
 
-    private fun renderContent() {
+    private fun toggleThemeQuick() {
+        val next = if (UiColors.isDark) "light" else "dark"
+        app.prefs.themeMode = next
+        UiColors.applyTheme(next == "dark")
+        renderAll()
+    }
+
+    private fun renderContent(widthDp: Int) {
         contentContainer.removeAllViews()
+        val isWideSplit = widthDp >= 700
         val inner: View = when (activeTab) {
             "overview" -> overviewScreen.build()
             "inventory" -> inventoryScreen.build()
             "sales" -> salesScreen.build()
             "dues" -> duesScreen.build()
+            "customers" -> customersScreen.build(isWideSplit = isWideSplit)
             "expenses" -> expensesScreen.build()
             "flexiload" -> flexiloadScreen.build()
             "closing" -> closingScreen.build()
@@ -253,6 +400,7 @@ class MainActivity : Activity() {
             "restock" -> restockScreen.build()
             "offers" -> offersScreen.build()
             "staff" -> staffScreen.build()
+            "settings" -> settingsScreen.build()
             else -> overviewScreen.build()
         }
         val scroll = ScrollView(this).apply {
@@ -262,10 +410,102 @@ class MainActivity : Activity() {
         contentContainer.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    /** Adaptive vertical NavigationRail for Landscape Phones & Tablets (width >= 600dp). */
+    private fun renderNavigationRail(expanded: Boolean) {
+        val lang = app.prefs.lang
+        railContainer.removeAllViews()
+        val railW = if (expanded) dp(172) else dp(74)
+        railContainer.layoutParams = LinearLayout.LayoutParams(railW, ViewGroup.LayoutParams.MATCH_PARENT)
+        railContainer.setCompatBackground(roundedBg(this, UiColors.WHITE, UiColors.BORDER, 1, 0))
+
+        val items = mutableListOf(
+            Triple("overview", I18n.pick(lang, "Home", "হোম"), "home"),
+            Triple("inventory", I18n.pick(lang, "Stock", "স্টক"), "box"),
+            Triple("sales", I18n.pick(lang, "POS", "বিক্রয়"), "bag"),
+            Triple("dues", I18n.pick(lang, "Dues", "বাকি"), "wallet"),
+            Triple("customers", I18n.pick(lang, "Customers", "ক্রেতা"), "person"),
+            Triple("restock", I18n.pick(lang, "Labels PDF", "লেবেল PDF"), "pdf"),
+            Triple("expenses", I18n.pick(lang, "Expenses", "খরচ"), "cash"),
+            Triple("flexiload", I18n.pick(lang, "Flexiload", "ফ্লেক্সিলোড"), "phone"),
+            Triple("closing", I18n.pick(lang, "Closing", "ক্লোজিং"), "chart"),
+            Triple("catalog", I18n.pick(lang, "Repairs", "সার্ভিসিং"), "wrench"),
+            Triple("offers", I18n.pick(lang, "Offers", "অফার"), "tag"),
+            Triple("settings", I18n.pick(lang, "Settings", "সেটিংস"), "shield")
+        )
+        if (app.prefs.isMasterMode) {
+            items.add(Triple("staff", I18n.pick(lang, "Staff", "স্টাফ"), "users"))
+        }
+
+        val railScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val railList = UiKit.vBox(this, 6)
+
+        for ((id, lbl, iconKind) in items) {
+            val active = activeTab == id
+            val row = LinearLayout(this).apply {
+                orientation = if (expanded) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = if (expanded) Gravity.CENTER_VERTICAL else Gravity.CENTER
+                minimumHeight = dp(48)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                setCompatBackground(
+                    roundedBg(
+                        this@MainActivity,
+                        if (active) UiColors.GOLD_SOFT else Color.TRANSPARENT,
+                        0, 0, 12
+                    )
+                )
+                isClickable = true
+                setOnClickListener {
+                    activeTab = id
+                    renderAll()
+                }
+            }
+            val iconColor = if (active) UiColors.GOLD_FG else UiColors.TEXT_MUTED
+            row.addView(AppIconView(this, iconKind, iconColor).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    if (expanded) rightMargin = dp(10)
+                }
+            })
+            row.addView(
+                UiKit.text(
+                    this, lbl, if (expanded) 12.5f else 9.5f,
+                    if (active) UiColors.GOLD_FG else UiColors.TEXT_SECONDARY,
+                    bold = active, lang = lang, maxLines = 1
+                ).apply {
+                    gravity = if (expanded) Gravity.START else Gravity.CENTER
+                    if (!expanded) setPadding(0, dp(2), 0, 0)
+                }
+            )
+            railList.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(2)
+            })
+        }
+        // Bottom quick Lock button on rail
+        railList.addView(UiKit.divider(this, 4))
+        val lockBtn = LinearLayout(this).apply {
+            orientation = if (expanded) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = if (expanded) Gravity.CENTER_VERTICAL else Gravity.CENTER
+            minimumHeight = dp(46)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            isClickable = true
+            setOnClickListener {
+                PinManager.lock(app.prefs)
+                renderLockOrApp()
+            }
+            addView(AppIconView(this@MainActivity, "lock", UiColors.RED).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { if (expanded) rightMargin = dp(10) }
+            })
+            addView(UiKit.text(this@MainActivity, I18n.pick(lang, "Lock", "লক"), if (expanded) 12f else 9.5f, UiColors.RED, bold = true, lang = lang))
+        }
+        railList.addView(lockBtn)
+
+        railScroll.addView(railList)
+        railContainer.addView(railScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
     private fun renderBottomNav() {
         val lang = app.prefs.lang
         bottomNavContainer.removeAllViews()
-        val moreIds = setOf("restock", "expenses", "flexiload", "closing", "catalog", "offers", "staff")
+        val moreIds = setOf("customers", "restock", "expenses", "flexiload", "closing", "catalog", "offers", "staff", "settings")
         val items = listOf(
             Triple("overview", I18n.pick(lang, "Home", "হোম"), "home"),
             Triple("inventory", I18n.pick(lang, "Stock", "স্টক"), "box"),
@@ -292,7 +532,7 @@ class MainActivity : Activity() {
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(48), dp(28))
             }
-            val icon = AppIconView(this, iconKind, if (active) UiColors.NAVY else UiColors.TEXT_MUTED).apply {
+            val icon = AppIconView(this, iconKind, if (active) (if (UiColors.isDark) UiColors.GOLD else UiColors.NAVY) else UiColors.TEXT_MUTED).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
             }
             pill.addView(icon)
@@ -307,58 +547,69 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Clean 2-column visual tool launcher dialog instead of a plain text list. */
+    /** Clean 2-column themed visual tool launcher dialog. */
     private fun showMoreMenu(lang: String) {
         val entries = mutableListOf(
-            Triple("restock", I18n.pick(lang, "Restock & Labels", "রিস্টক ও লেবেল"), "barcode"),
+            Triple("customers", I18n.pick(lang, "Customers", "ক্রেতা তালিকা"), "person"),
+            Triple("restock", I18n.pick(lang, "Restock & PDF", "রিস্টক ও PDF"), "pdf"),
             Triple("expenses", I18n.pick(lang, "Expenses", "খরচের হিসাব"), "cash"),
             Triple("flexiload", I18n.pick(lang, "Flexiload", "ফ্লেক্সিলোড"), "phone"),
             Triple("closing", I18n.pick(lang, "Cash Closing", "ক্যাশ ক্লোজিং"), "chart"),
             Triple("catalog", I18n.pick(lang, "Orders & Repairs", "অর্ডার ও সার্ভিসিং"), "wrench"),
-            Triple("offers", I18n.pick(lang, "Deals & Coupons", "অফার ও কুপন"), "tag")
+            Triple("offers", I18n.pick(lang, "Deals & Coupons", "অফার ও কুপন"), "tag"),
+            Triple("settings", I18n.pick(lang, "Settings & PIN", "সেটিংস ও পিন"), "shield"),
+            Triple("theme", if (UiColors.isDark) I18n.pick(lang, "Light Mode", "লাইট মোড") else I18n.pick(lang, "Dark Mode", "ডার্ক মোড"), if (UiColors.isDark) "sun" else "moon"),
+            Triple("lock", I18n.pick(lang, "Lock App", "অ্যাপ লক"), "lock")
         )
-        if (app.prefs.isOwnerMode) {
+        if (app.prefs.isMasterMode) {
             entries.add(Triple("staff", I18n.pick(lang, "Staff Access", "স্টাফ অ্যাক্সেস"), "users"))
         }
         entries.add(Triple("cloud", I18n.pick(lang, "Cloud Sync", "ক্লাউড সিঙ্ক"), "sync"))
-        entries.add(Triple("update", I18n.pick(lang, "Updates (v${BuildConfig.VERSION_NAME})", "আপডেট (v${BuildConfig.VERSION_NAME})"), "chart"))
+        entries.add(Triple("update", I18n.pick(lang, "Updates (v${BuildConfig.VERSION_NAME})", "আপডেট (v${BuildConfig.VERSION_NAME})"), "backup"))
 
-        val container = UiKit.vBox(this, 14)
-        lateinit var dialog: AlertDialog
+        val container = UiKit.vBox(this, 2)
+        var dlgRef: android.app.Dialog? = null
         var i = 0
         while (i < entries.size) {
             val row = UiKit.hBox(this)
             for (col in 0..1) {
                 if (i + col < entries.size) {
                     val (id, label, iconKind) = entries[i + col]
-                    val tile = UiKit.vBox(this, 12).apply {
+                    val active = activeTab == id
+                    val tile = UiKit.vBox(this, 11).apply {
                         gravity = Gravity.CENTER
                         setCompatBackground(
                             roundedBg(
                                 this@MainActivity,
-                                if (activeTab == id) UiColors.GOLD_SOFT else UiColors.MUTED_BG,
-                                if (activeTab == id) UiColors.GOLD else UiColors.BORDER,
+                                if (active) UiColors.GOLD_SOFT else UiColors.MUTED_BG,
+                                if (active) UiColors.GOLD else UiColors.BORDER,
                                 1, 14
                             )
                         )
-                        minimumHeight = dp(76)
+                        minimumHeight = dp(70)
                         isClickable = true
                         setOnClickListener {
-                            dialog.dismiss()
+                            dlgRef?.dismiss()
                             when (id) {
-                                "cloud" -> CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.cloud) { renderAll() }
+                                "cloud" -> CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.autoSync) { renderAll() }
                                 "update" -> UpdateDialog.checkInteractive(this@MainActivity, app.prefs)
+                                "theme" -> toggleThemeQuick()
+                                "lock" -> {
+                                    PinManager.lock(app.prefs)
+                                    renderLockOrApp()
+                                }
                                 else -> {
                                     activeTab = id
                                     renderAll()
                                 }
                             }
                         }
-                        addView(AppIconView(this@MainActivity, iconKind, UiColors.NAVY, UiColors.RED).apply {
-                            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                        val icCol = if (id == "lock") UiColors.RED else if (active) UiColors.GOLD_FG else UiColors.NAVY
+                        addView(AppIconView(this@MainActivity, iconKind, icCol, UiColors.RED).apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
                         })
-                        addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(6)))
-                        addView(UiKit.text(this@MainActivity, label, 12f, UiColors.NAVY, bold = true, lang = lang).apply { gravity = Gravity.CENTER })
+                        addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(5)))
+                        addView(UiKit.text(this@MainActivity, label, 11.5f, if (id == "lock") UiColors.RED else if (active) UiColors.GOLD_FG else UiColors.NAVY, bold = true, lang = lang).apply { gravity = Gravity.CENTER })
                     }
                     row.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         if (col == 0) rightMargin = dp(8)
@@ -372,12 +623,13 @@ class MainActivity : Activity() {
             i += 2
         }
 
-        dialog = AlertDialog.Builder(this)
-            .setTitle(I18n.pick(lang, "More Tools", "আরও টুলস"))
-            .setView(ScrollView(this).apply { addView(container) })
-            .setNegativeButton(I18n.pick(lang, "Close", "বন্ধ"), null)
-            .create()
-        dialog.show()
+        dlgRef = UiKit.showThemedDialog(
+            context = this,
+            title = I18n.pick(lang, "More Tools", "আরও টুলস"),
+            bodyView = ScrollView(this).apply { addView(container) },
+            negativeLabel = I18n.pick(lang, "Close", "বন্ধ"),
+            lang = lang
+        )
     }
 
     private fun launchScanner(requestCode: Int, title: String) {
@@ -413,24 +665,26 @@ class MainActivity : Activity() {
                     renderAll()
                 } else {
                     val lang = app.prefs.lang
-                    AlertDialog.Builder(this)
-                        .setTitle(I18n.pick(lang, "Scanned: $code", "স্ক্যান: $code"))
-                        .setMessage(
-                            I18n.pick(
-                                lang,
-                                "No product matches this barcode yet. Add it to Inventory or search in POS?",
-                                "এই বারকোড দিয়ে কোনো পণ্য নেই। ইনভেন্টরিতে যোগ করবেন?"
-                            )
-                        )
-                        .setPositiveButton(I18n.pick(lang, "Add to Stock", "স্টকে যোগ")) { _, _ ->
+                    UiKit.showThemedDialog(
+                        context = this,
+                        title = I18n.pick(lang, "Scanned: $code", "স্ক্যান: $code"),
+                        message = I18n.pick(
+                            lang,
+                            "No product matches this barcode yet. Add it to Inventory or search in POS?",
+                            "এই বারকোড দিয়ে কোনো পণ্য নেই। ইনভেন্টরিতে যোগ করবেন?"
+                        ),
+                        positiveLabel = I18n.pick(lang, "Add to Stock", "স্টকে যোগ"),
+                        negativeLabel = I18n.pick(lang, "Search POS", "POS এ খুঁজুন"),
+                        lang = lang,
+                        onPositive = {
                             activeTab = "inventory"
                             inventoryScreen.handleScannedCode(code)
-                        }
-                        .setNegativeButton(I18n.pick(lang, "Search POS", "POS এ খুঁজুন")) { _, _ ->
+                        },
+                        onNegative = {
                             activeTab = "sales"
                             renderAll()
                         }
-                        .show()
+                    )
                 }
             }
         }
@@ -438,6 +692,10 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (app.prefs.unlockedRole == "locked") {
+            super.onBackPressed()
+            return
+        }
         if (activeTab != "overview") {
             activeTab = "overview"
             renderAll()

@@ -391,3 +391,14 @@ data class PosCartItem(
     var qty: Int,
     var unitPrice: Double
 )
+
+data class CustomerRecord(
+    val id: String, // normalized e.g. cust_01712345678
+    val displayName: String,
+    val phone: String,
+    val altPhone: String = "",
+    val address: String = "",
+    val notes: String = "",
+    val creditLimit: Double = 0.0,
+    val updatedAtIso: String = FormatUtil.nowIsoTimestamp()
+)

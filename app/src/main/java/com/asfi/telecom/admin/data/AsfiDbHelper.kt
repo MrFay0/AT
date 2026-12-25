@@ -7,7 +7,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.asfi.telecom.admin.model.CashClosing
 import com.asfi.telecom.admin.model.Coupon
 import com.asfi.telecom.admin.model.CustomerDue
+import com.asfi.telecom.admin.model.CustomerRecord
 import com.asfi.telecom.admin.model.Deal
+import com.asfi.telecom.admin.model.FormatUtil
 import com.asfi.telecom.admin.model.Order
 import com.asfi.telecom.admin.model.PendingSyncOp
 import com.asfi.telecom.admin.model.Product
@@ -20,6 +22,7 @@ import com.asfi.telecom.admin.model.RestockBatch
 import com.asfi.telecom.admin.model.SaleProfitLog
 import com.asfi.telecom.admin.model.StaffInvite
 import com.asfi.telecom.admin.model.Transaction
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -60,6 +63,10 @@ class AsfiDbHelper(context: Context) : SQLiteOpenHelper(context, "asfi_telecom_a
         onCreate(db)
     }
 
+    // Hook called whenever a local write queues a sync operation (drives debounced AutoSyncManager)
+    @Volatile
+    var onLocalMutation: (() -> Unit)? = null
+
     // ---- Generic Document CRUD ----
 
     fun upsertRaw(collection: String, docId: String, json: JSONObject, sortKey: String, queueSync: Boolean = true) {
@@ -74,13 +81,19 @@ class AsfiDbHelper(context: Context) : SQLiteOpenHelper(context, "asfi_telecom_a
             put("updated_ms", now)
         }
         db.insertWithOnConflict("docs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        if (queueSync) enqueueSync(collection, docId, "upsert", payload)
+        if (queueSync) {
+            enqueueSync(collection, docId, "upsert", payload)
+            onLocalMutation?.invoke()
+        }
     }
 
     fun deleteRaw(collection: String, docId: String, queueSync: Boolean = true) {
         val db = writableDatabase
         db.delete("docs", "collection = ? AND doc_id = ?", arrayOf(collection, docId))
-        if (queueSync) enqueueSync(collection, docId, "delete", "")
+        if (queueSync) {
+            enqueueSync(collection, docId, "delete", "")
+            onLocalMutation?.invoke()
+        }
     }
 
     fun replaceCollectionRaw(collection: String, items: List<Triple<String, JSONObject, String>>) {
@@ -104,6 +117,61 @@ class AsfiDbHelper(context: Context) : SQLiteOpenHelper(context, "asfi_telecom_a
             db.endTransaction()
         }
     }
+
+    /**
+     * Latest-change-wins merge for multi-phone sync:
+     * - Never overwrites documents with a pending local write in sync_queue.
+     * - Updates local doc only if remote timestamp >= local timestamp (or doc missing locally).
+     * Returns number of documents inserted or updated.
+     */
+    fun mergeCollectionLatestWins(collection: String, remoteItems: List<Triple<String, JSONObject, String>>): Int {
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        val pendingIds = HashSet<String>()
+        db.rawQuery("SELECT doc_id FROM sync_queue WHERE collection = ?", arrayOf(collection)).use { c ->
+            while (c.moveToNext()) pendingIds.add(c.getString(0))
+        }
+        val localTimestamps = HashMap<String, String>()
+        db.rawQuery("SELECT doc_id, payload FROM docs WHERE collection = ?", arrayOf(collection)).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val ts = try {
+                    extractDocTimestamp(JSONObject(c.getString(1)))
+                } catch (_: Exception) { "" }
+                localTimestamps[id] = ts
+            }
+        }
+        var changed = 0
+        db.beginTransaction()
+        try {
+            for ((docId, json, sortKey) in remoteItems) {
+                if (docId in pendingIds) continue
+                val remoteTs = extractDocTimestamp(json)
+                val localTs = localTimestamps[docId]
+                val shouldWrite = localTs == null || remoteTs >= localTs
+                if (shouldWrite) {
+                    val cv = ContentValues().apply {
+                        put("collection", collection)
+                        put("doc_id", docId)
+                        put("payload", json.toString())
+                        put("sort_key", sortKey)
+                        put("updated_ms", now)
+                    }
+                    db.insertWithOnConflict("docs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    changed++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
+    }
+
+    private fun extractDocTimestamp(j: JSONObject): String =
+        j.optString("updatedAt", "")
+            .ifEmpty { j.optString("createdAt", "") }
+            .ifEmpty { j.optString("occurredAt", "") }
 
     private fun listRaw(collection: String): List<Pair<String, JSONObject>> {
         val out = ArrayList<Pair<String, JSONObject>>()
@@ -248,6 +316,102 @@ class AsfiDbHelper(context: Context) : SQLiteOpenHelper(context, "asfi_telecom_a
     fun getSaleProfitLogs(): List<SaleProfitLog> = listRaw("saleProfitLogs").map { JsonCodec.profitLogFromJson(it.second, it.first) }
     fun saveSaleProfitLog(l: SaleProfitLog, queueSync: Boolean = true) =
         upsertRaw("saleProfitLogs", l.id, JsonCodec.profitLogToJson(l), l.occurredAt + l.createdAtIso, queueSync)
+
+    fun getCustomers(): List<CustomerRecord> = listRaw("customers").map { JsonCodec.customerFromJson(it.second, it.first) }
+    fun saveCustomer(c: CustomerRecord, queueSync: Boolean = true) =
+        upsertRaw("customers", c.id, JsonCodec.customerToJson(c), c.displayName.lowercase(), queueSync)
+    fun deleteCustomer(id: String, queueSync: Boolean = true) = deleteRaw("customers", id, queueSync)
+
+    // ---- Full Backup / Restore (Master Admin) ----
+
+    fun exportAllToBackupJson(): String {
+        val collections = JSONObject()
+        val c = readableDatabase.rawQuery("SELECT collection, doc_id, payload, sort_key FROM docs ORDER BY collection, doc_id", null)
+        c.use {
+            while (it.moveToNext()) {
+                val col = it.getString(0)
+                val id = it.getString(1)
+                val raw = it.getString(2)
+                val sortKey = it.getString(3)
+                val arr = collections.optJSONArray(col) ?: JSONArray().also { collections.put(col, it) }
+                arr.put(JSONObject().apply {
+                    put("id", id)
+                    put("sortKey", sortKey)
+                    put("data", try { JSONObject(raw) } catch (_: Exception) { JSONObject() })
+                })
+            }
+        }
+        return JSONObject().apply {
+            put("app", "AsfiTelecomAdmin")
+            put("schemaVersion", 1)
+            put("exportedAt", FormatUtil.nowIsoTimestamp())
+            put("collections", collections)
+        }.toString(2)
+    }
+
+    fun restoreFromBackupJson(jsonText: String, replaceAll: Boolean): Int {
+        val root = JSONObject(jsonText)
+        if (root.optString("app") != "AsfiTelecomAdmin") {
+            throw IllegalArgumentException("Not an Asfi Telecom Admin backup file")
+        }
+        val collections = root.optJSONObject("collections")
+            ?: throw IllegalArgumentException("Backup missing collections")
+        val db = writableDatabase
+        var total = 0
+        db.beginTransaction()
+        try {
+            if (replaceAll) {
+                db.delete("docs", null, null)
+                db.delete("sync_queue", null, null)
+            }
+            val keys = collections.keys()
+            while (keys.hasNext()) {
+                val col = keys.next()
+                val arr = collections.optJSONArray(col) ?: continue
+                val batch = ArrayList<Triple<String, JSONObject, String>>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id", "")
+                    val data = item.optJSONObject("data") ?: continue
+                    val sortKey = item.optString("sortKey", "")
+                    if (id.isEmpty()) continue
+                    batch.add(Triple(id, data, sortKey))
+                }
+                if (replaceAll) {
+                    val now = System.currentTimeMillis()
+                    for ((id, data, sortKey) in batch) {
+                        val cv = ContentValues().apply {
+                            put("collection", col)
+                            put("doc_id", id)
+                            put("payload", data.toString())
+                            put("sort_key", sortKey)
+                            put("updated_ms", now)
+                        }
+                        db.insertWithOnConflict("docs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        total++
+                    }
+                } else {
+                    total += mergeCollectionLatestWins(col, batch)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return total
+    }
+
+    fun resetAllShopData() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("docs", null, null)
+            db.delete("sync_queue", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun seedStarterIfEmpty(queueSync: Boolean = false) {
         if (getProducts().isEmpty()) {

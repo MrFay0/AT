@@ -64,6 +64,16 @@ object AppUpdateChecker {
             if (code == 404) {
                 return CheckResult.UpToDate("none")
             }
+            if (code == 403 || code == 429) {
+                // GitHub REST API rate limit on shared mobile IPs: fall back to public redirect (no rate limit)
+                try { conn.disconnect() } catch (_: Exception) {}
+                conn = null
+                return checkLatestViaRedirect() ?: if (cachedJson.isNotEmpty()) {
+                    parseReleaseJson(cachedJson)
+                } else {
+                    CheckResult.Error("GitHub access blocked (HTTP $code — rate limit or private repo)")
+                }
+            }
             if (code !in 200..299) {
                 return CheckResult.Error("HTTP $code")
             }
@@ -75,7 +85,59 @@ object AppUpdateChecker {
             }
             parseReleaseJson(body)
         } catch (e: Exception) {
-            CheckResult.Error(e.message ?: "Unable to check updates")
+            checkLatestViaRedirect() ?: CheckResult.Error(e.message ?: "Unable to check updates")
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Zero-rate-limit fallback: requests https://github.com/<repo>/releases/latest with redirects off
+     * to read the latest tag from the 302 Location header without hitting api.github.com quota.
+     */
+    private fun checkLatestViaRedirect(): CheckResult? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val latestPageUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
+            conn = openHttps(latestPageUrl).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("Accept", "text/html")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android) AsfiTelecomAdmin/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location")?.trim() ?: ""
+            if (code in 301..303 || code == 307 || code == 308) {
+                val tag = loc.substringAfter("/releases/tag/", "").substringBefore("?").substringBefore("#").trim()
+                if (tag.isEmpty()) return null
+                val cleanVer = normalizeVersionName(tag)
+                val apkFileName = "AsfiTelecomAdmin-v$cleanVer.apk"
+                val apkUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/$tag/$apkFileName"
+                val info = ReleaseInfo(
+                    tagName = tag,
+                    versionName = cleanVer,
+                    title = "Asfi Telecom Admin $tag",
+                    notes = "Latest release from GitHub (${BuildConfig.GITHUB_REPO}).",
+                    releasePageUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/$tag",
+                    apkDownloadUrl = apkUrl,
+                    apkFileName = apkFileName,
+                    apkSizeBytes = 0L,
+                    publishedAt = ""
+                )
+                return if (isNewerVersion(cleanVer, BuildConfig.VERSION_NAME)) {
+                    CheckResult.UpdateAvailable(info)
+                } else {
+                    CheckResult.UpToDate(tag)
+                }
+            }
+            if (code == 404) {
+                return CheckResult.UpToDate("none")
+            }
+            null
+        } catch (_: Exception) {
+            null
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
         }

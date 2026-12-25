@@ -5,7 +5,10 @@ import android.content.Context
 import android.graphics.Typeface
 import com.asfi.telecom.admin.data.AsfiDbHelper
 import com.asfi.telecom.admin.data.SessionPrefs
+import com.asfi.telecom.admin.net.AutoSyncManager
 import com.asfi.telecom.admin.net.FirestoreRestClient
+import com.asfi.telecom.admin.ui.UiColors
+import com.asfi.telecom.admin.util.PinManager
 
 object AppFonts {
     var display: Typeface = Typeface.DEFAULT_BOLD
@@ -44,12 +47,17 @@ class AsfiAdminApp : Application() {
         private set
     lateinit var cloud: FirestoreRestClient
         private set
+    lateinit var autoSync: AutoSyncManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
         AppFonts.init(this)
         prefs = SessionPrefs(this)
+        PinManager.ensureDefaultPin(prefs)
+        UiColors.applyTheme(UiColors.resolveDarkMode(this, prefs.themeMode))
         db = AsfiDbHelper(this)
         cloud = FirestoreRestClient(prefs, db)
+        autoSync = AutoSyncManager(this, prefs, db, cloud)
     }
 }

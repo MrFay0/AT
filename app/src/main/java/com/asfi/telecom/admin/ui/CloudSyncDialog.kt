@@ -1,94 +1,107 @@
 package com.asfi.telecom.admin.ui
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.os.Build
-import android.text.InputType
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import com.asfi.telecom.admin.BuildConfig
 import com.asfi.telecom.admin.data.AsfiDbHelper
 import com.asfi.telecom.admin.data.SessionPrefs
-import com.asfi.telecom.admin.net.FirestoreRestClient
+import com.asfi.telecom.admin.net.AutoSyncManager
+import com.asfi.telecom.admin.util.I18n
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/**
+ * Clean, zero-config Asfi Telecom Cloud Sync status dialog.
+ * Strictly connected to Asfi Telecom's built-in database — no login/config clutter.
+ */
 object CloudSyncDialog {
     fun show(
         activity: Activity,
         prefs: SessionPrefs,
         db: AsfiDbHelper,
-        cloud: FirestoreRestClient,
+        autoSync: AutoSyncManager,
         onDone: () -> Unit
     ) {
-        val box = UiKit.vBox(activity, 16)
-        val statusTv = UiKit.text(
-            activity,
-            buildString {
-                appendLine("Project: ${BuildConfig.FIREBASE_PROJECT_ID}")
-                appendLine("DB: ${BuildConfig.FIREBASE_DATABASE_ID.take(26)}…")
-                appendLine("Android API: ${Build.VERSION.SDK_INT} (TLS 1.2 wrapper active)")
-                appendLine("Pending offline writes: ${db.pendingSyncCount()}")
-                append("Status: ${if (prefs.isCloudSignedIn) "Connected (${prefs.userEmail})" else "Offline-First SQLite Mode"}")
-            },
-            12f,
-            UiColors.TEXT_SECONDARY,
-            mono = true
+        val lang = prefs.lang
+        val box = UiKit.vBox(activity, 2)
+
+        val statusCard = UiKit.vBox(activity, 12).apply {
+            setCompatBackground(roundedBg(activity, UiColors.MUTED_BG, UiColors.BORDER, 1, 14))
+        }
+        statusCard.addView(
+            UiKit.text(
+                activity,
+                I18n.pick(lang, "Asfi Telecom Cloud Sync", "আসফি টেলিকম ক্লাউড সিঙ্ক"),
+                13.5f,
+                UiColors.NAVY,
+                bold = true,
+                lang = lang
+            )
         )
-        box.addView(statusTv)
+        val pending = db.pendingSyncCount()
+        val lastStr = if (prefs.lastSyncMs > 0L) {
+            SimpleDateFormat("MMM d, hh:mm a", Locale.US).format(Date(prefs.lastSyncMs))
+        } else I18n.pick(lang, "Never", "কখনো না")
+        statusCard.addSpace(activity, 4)
+        statusCard.addView(
+            UiKit.text(
+                activity,
+                I18n.pick(lang, "Last sync: $lastStr · $pending queued", "সর্বশেষ সিঙ্ক: $lastStr · $pending বাকি"),
+                11.5f,
+                UiColors.TEXT_MUTED,
+                mono = true
+            )
+        )
+        if (prefs.lastSyncError.isNotEmpty()) {
+            statusCard.addSpace(activity, 4)
+            statusCard.addView(UiKit.text(activity, prefs.lastSyncError, 11f, UiColors.RED))
+        }
+        box.addView(statusCard)
         box.addSpace(activity, 10)
 
-        val resultTv = UiKit.text(activity, "", 12f, UiColors.EMERALD, bold = true)
+        val resultTv = UiKit.text(activity, "", 12f, UiColors.EMERALD, bold = true).apply {
+            visibility = View.GONE
+        }
         box.addView(resultTv)
 
-        val runBg: (() -> FirestoreRestClient.SyncResult) -> Unit = { work ->
-            resultTv.setTextColor(UiColors.TEXT_MUTED)
-            resultTv.text = "Working over HTTPS..."
-            Thread {
-                val res = work()
-                activity.runOnUiThread {
+        box.addView(
+            UiKit.goldBtn(activity, I18n.pick(lang, "Sync Now (Latest Wins)", "এখনই সিঙ্ক করুন")) {
+                resultTv.visibility = View.VISIBLE
+                resultTv.setTextColor(UiColors.TEXT_MUTED)
+                resultTv.text = I18n.pick(lang, "Syncing...", "সিঙ্ক হচ্ছে...")
+                autoSync.syncNow(pull = true, push = true) { res ->
                     resultTv.setTextColor(if (res.success) UiColors.EMERALD else UiColors.RED)
                     resultTv.text = res.message
                     onDone()
                 }
-            }.start()
-        }
-
-        val syncRow = UiKit.hBox(activity)
-        syncRow.addView(UiKit.goldBtn(activity, "Pull Cloud") { runBg { cloud.pullAll() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = activity.dp(6) })
-        syncRow.addView(UiKit.navyBtn(activity, "Push Queue") { runBg { cloud.pushPending() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        box.addView(syncRow)
-        box.addView(UiKit.divider(activity))
-
-        if (prefs.isCloudSignedIn) {
-            box.addView(UiKit.dangerBtn(activity, "Disconnect Cloud Account") {
-                prefs.clearSession()
-                resultTv.text = "Switched to Offline SQLite mode."
-                onDone()
-            })
-        } else {
-            box.addView(UiKit.text(activity, "Android 4.1.2 Cloud Sign-In", 13f, UiColors.NAVY, bold = true))
-            box.addView(UiKit.text(activity, "Google Sign-In SDK requires Android 5.0+. Connect via Firebase Refresh/ID Token (from web session) or Email/Password:", 11f, UiColors.TEXT_MUTED))
-
-            val tokenEt = UiKit.input(activity, "Paste Firebase Refresh or ID Token", "", mono = true)
-            box.addView(tokenEt)
-            box.addSpace(activity, 6)
-            box.addView(UiKit.outlineBtn(activity, "Connect with Token") {
-                runBg { cloud.signInWithToken(tokenEt.text.toString(), BuildConfig.BOOTSTRAPPED_OWNER_EMAIL) }
-            })
-            box.addSpace(activity, 8)
-            val emailEt = UiKit.input(activity, "Email (if Password auth enabled)", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, mono = true)
-            val passEt = UiKit.input(activity, "Password", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-            box.addView(emailEt); box.addSpace(activity, 4); box.addView(passEt); box.addSpace(activity, 6)
-            box.addView(UiKit.outlineBtn(activity, "Sign In (Email / Password)") {
-                runBg { cloud.signInWithEmailPassword(emailEt.text.toString(), passEt.text.toString()) }
-            })
-        }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        box.addSpace(activity, 8)
+        box.addView(
+            UiKit.text(
+                activity,
+                I18n.pick(
+                    lang,
+                    "Changes save offline instantly and auto-sync when online. Newer updates automatically win across phones.",
+                    "সব তথ্য অফলাইনে সাথে সাথে সেভ হয় এবং ইন্টারনেট থাকলে স্বয়ংক্রিয়ভাবে সিঙ্ক হয়।"
+                ),
+                11.5f,
+                UiColors.TEXT_MUTED,
+                lang = lang
+            )
+        )
 
         val scroll = ScrollView(activity).apply { addView(box) }
-        AlertDialog.Builder(activity)
-            .setTitle("Cloud Sync & Account")
-            .setView(scroll)
-            .setPositiveButton("Done", null)
-            .show()
+        UiKit.showThemedDialog(
+            context = activity,
+            title = I18n.pick(lang, "Cloud Sync", "ক্লাউড সিঙ্ক"),
+            bodyView = scroll,
+            positiveLabel = I18n.pick(lang, "Done", "সম্পন্ন"),
+            lang = lang
+        )
     }
 }

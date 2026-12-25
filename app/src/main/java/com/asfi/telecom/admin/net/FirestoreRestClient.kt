@@ -139,7 +139,46 @@ class FirestoreRestClient(
         prefs.userEmail = user.optString("email", emailHint)
         prefs.userUid = user.optString("localId", "")
         prefs.tokenExpiresAtMs = System.currentTimeMillis() + 50 * 60 * 1000L
+        prefs.lastSyncError = ""
         return SyncResult(true, "Connected as ${prefs.userEmail}")
+    }
+
+    /**
+     * Exchanges a Google OAuth ID token (from the website Google Sign-In flow) for a
+     * persistent Firebase session using Firebase Auth REST accounts:signInWithIdp.
+     */
+    fun signInWithGoogleIdToken(googleIdToken: String): SyncResult {
+        val tok = googleIdToken.trim()
+        if (tok.isEmpty()) return SyncResult(false, "Missing Google ID token.")
+        return try {
+            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=$apiKey"
+            val conn = openHttps(url, "POST")
+            val postBody = "id_token=${URLEncoder.encode(tok, "UTF-8")}&providerId=google.com"
+            val payload = JSONObject()
+                .put("postBody", postBody)
+                .put("requestUri", BuildConfig.WEB_APP_URL)
+                .put("returnSecureToken", true)
+                .put("returnIdpCredential", true)
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val (code, body) = readResponse(conn)
+            if (code != 200) {
+                val errMsg = try {
+                    JSONObject(body).optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
+                } catch (_: Exception) { "HTTP $code" }
+                return SyncResult(false, "Google sign-in failed: $errMsg")
+            }
+            val j = JSONObject(body)
+            prefs.idToken = j.optString("idToken", "")
+            prefs.refreshToken = j.optString("refreshToken", "")
+            prefs.userEmail = j.optString("email", BuildConfig.BOOTSTRAPPED_OWNER_EMAIL)
+            prefs.userUid = j.optString("localId", "")
+            val exp = j.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
+            prefs.tokenExpiresAtMs = System.currentTimeMillis() + exp * 1000L
+            prefs.lastSyncError = ""
+            SyncResult(true, "Signed in with Google (${prefs.userEmail})")
+        } catch (e: Exception) {
+            SyncResult(false, "Network/TLS error: ${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     fun signInWithEmailPassword(email: String, password: String): SyncResult {
@@ -183,9 +222,9 @@ class FirestoreRestClient(
         val publicCols = listOf("products", "services", "deals", "banners", "coupons")
         val adminCols = if (token.isNotEmpty()) {
             val cols = ArrayList(
-                listOf("orders", "repairs", "transactions", "dues", "recharges", "cashClosings", "restockBatches")
+                listOf("orders", "repairs", "transactions", "dues", "recharges", "cashClosings", "restockBatches", "customers")
             )
-            if (prefs.isOwnerMode) {
+            if (prefs.isCloudOwnerAccount) {
                 cols.addAll(listOf("staffInvites", "productCosts", "saleProfitLogs"))
             }
             cols
@@ -202,10 +241,12 @@ class FirestoreRestClient(
 
         prefs.lastSyncMs = System.currentTimeMillis()
         return if (errors.isEmpty()) {
-            val scope = if (token.isNotEmpty()) "all admin + catalog" else "public catalog"
-            SyncResult(true, "Synced $total items ($scope).", pulledCount = total)
+            prefs.lastSyncError = ""
+            SyncResult(true, if (total > 0) "Synced $total update(s)." else "Everything is up to date.", pulledCount = total)
         } else {
-            SyncResult(total > 0, "Pulled $total items with notes: ${errors.first()}", pulledCount = total)
+            val firstErr = errors.first()
+            prefs.lastSyncError = firstErr
+            SyncResult(total > 0, "Synced $total item(s) with issue: $firstErr", pulledCount = total)
         }
     }
 
@@ -214,6 +255,11 @@ class FirestoreRestClient(
         val conn = openHttps(url, "GET")
         if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
         val (code, body) = readResponse(conn)
+        if (code == 404 || code == 403) {
+            // Optional/uncreated collections (like customers) should not break full sync
+            if (collection == "customers") return 0
+            throw RuntimeException("HTTP $code")
+        }
         if (code != 200) {
             throw RuntimeException("HTTP $code")
         }
@@ -233,8 +279,7 @@ class FirestoreRestClient(
                 .ifEmpty { plain.optString("createdAt", FormatUtil.nowIsoTimestamp()) }
             batch.add(Triple(docId, plain, sortKey))
         }
-        db.replaceCollectionRaw(collection, batch)
-        return batch.size
+        return db.mergeCollectionLatestWins(collection, batch)
     }
 
     /**
