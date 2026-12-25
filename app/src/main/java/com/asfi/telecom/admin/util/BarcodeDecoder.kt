@@ -1,16 +1,22 @@
 package com.asfi.telecom.admin.util
 
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
- * Zero-dependency pure-Kotlin 1D barcode decoder compatible with Android 4.1.2 (API 16).
- * Operates directly on NV21 camera preview luminance (Y) bytes without external SDKs.
- * Supports:
- * - Code 128 (Sets A, B, C with mod-103 checksum) — matches Asfi Telecom AT-XXXXXX stickers
- * - EAN-13 (with mod-10 checksum) — matches retail product boxes
- * - Code 39 (with * start/stop guards) — matches warehouse labels
+ * Full-frame, zero-dependency pure-Kotlin 1D barcode decoder for Android 4.1.2 (API 16+).
+ * Scans horizontal rows, vertical columns, AND angled diagonals across the entire NV21 frame
+ * with multi-pass adaptive thresholding so barcodes decode reliably anywhere in view.
+ * Supports Code 128 (A/B/C, mod-103), EAN-13/UPC-A (mod-10), and Code 39.
  */
 object BarcodeDecoder {
+
+    data class ScanResult(
+        val code: String,
+        val format: String,
+        val hits: Int
+    )
 
     private val CODE128_MAP: Map<String, Int> by lazy {
         val m = HashMap<String, Int>(120)
@@ -20,7 +26,6 @@ object BarcodeDecoder {
         m
     }
 
-    // EAN-13 L/G/R encodings (7 modules each)
     private val EAN_L = arrayOf(
         "3211", "2221", "2122", "1411", "1132", "1231", "1114", "1312", "1213", "3112"
     )
@@ -35,7 +40,6 @@ object BarcodeDecoder {
         "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"
     )
 
-    // Code 39 narrow/wide patterns (9 elements: B S B S B S B S B, '0'=narrow, '1'=wide)
     private val CODE39_PATTERNS = mapOf(
         "000110100" to '0', "100100001" to '1', "001100001" to '2', "101100000" to '3',
         "000110001" to '4', "100110000" to '5', "001110000" to '6', "000100101" to '7',
@@ -51,65 +55,166 @@ object BarcodeDecoder {
     )
 
     /**
-     * Scans multiple horizontal and vertical luminance lines across the central viewfinder band
-     * of an NV21 camera frame so both portrait and landscape barcodes decode reliably.
+     * Full-frame multi-orientation scan across the entire NV21 luminance plane.
+     * Prioritizes center lines for low latency, then expands across 8%–92% vertically,
+     * horizontally, and along angled diagonals. Returns immediately on 2 matching hits
+     * inside the same frame for snappy, zero-lag scanning.
      */
-    fun decodeNv21(data: ByteArray, width: Int, height: Int): String? {
+    fun decodeNv21(data: ByteArray, width: Int, height: Int): ScanResult? {
         if (width < 80 || height < 80 || data.size < width * height) return null
 
-        // Pre-allocate line buffers to keep GC quiet on Android 4.1.2
         val hLine = IntArray(width)
         val vLine = IntArray(height)
+        val diagCap = (hypot(width.toDouble(), height.toDouble())).toInt() + 4
+        val dLine = IntArray(diagCap)
+        val counts = HashMap<String, Int>(4)
+        var bestFormat = "CODE 128"
+        var firstHitCode: String? = null
 
-        // 1. Scan vertical columns first (most common when holding phone portrait with a horizontal barcode)
-        val colOffsets = intArrayOf(0, -10, 10, -20, 20, -32, 32, -46, 46)
-        val midX = width / 2
-        for (dx in colOffsets) {
-            val x = midX + (dx * width / 200)
-            if (x in 1 until width - 1) {
-                for (y in 0 until height) {
-                    // Slight 3px cross-line average reduces sensor grain on cheap legacy cameras
-                    val rowStart = y * width
-                    val l = (data[rowStart + x - 1].toInt() and 0xFF) +
-                        (data[rowStart + x].toInt() and 0xFF) * 2 +
-                        (data[rowStart + x + 1].toInt() and 0xFF)
-                    vLine[y] = l shr 2
-                }
-                val hit = decodeGrayLine(vLine, height)
-                if (hit != null) return hit
+        fun record(hit: Pair<String, String>): ScanResult? {
+            val code = hit.first
+            val fmt = hit.second
+            val n = (counts[code] ?: 0) + 1
+            counts[code] = n
+            if (firstHitCode == null) {
+                firstHitCode = code
+                bestFormat = fmt
+            }
+            if (n >= 2) {
+                return ScanResult(code, fmt, n)
+            }
+            return null
+        }
+
+        // 1. Full-width vertical columns (covers 8%..92% across frame — portrait phone natural orientation)
+        val colFracs = floatArrayOf(
+            0.50f, 0.43f, 0.57f, 0.35f, 0.65f, 0.27f, 0.73f,
+            0.19f, 0.81f, 0.12f, 0.88f, 0.08f, 0.92f
+        )
+        for (fx in colFracs) {
+            val x = (fx * width).toInt().coerceIn(1, width - 2)
+            for (y in 0 until height) {
+                val r = y * width
+                vLine[y] = (
+                    (data[r + x - 1].toInt() and 0xFF) +
+                        (data[r + x].toInt() and 0xFF) * 2 +
+                        (data[r + x + 1].toInt() and 0xFF)
+                    ) shr 2
+            }
+            decodeLineMultiPass(vLine, height)?.let { hit ->
+                record(hit)?.let { return it }
             }
         }
 
-        // 2. Scan horizontal rows (landscape stickers, tablets, or rotated labels)
-        val rowOffsets = intArrayOf(0, -10, 10, -22, 22, -36, 36)
-        val midY = height / 2
-        for (dy in rowOffsets) {
-            val y = midY + (dy * height / 200)
-            if (y in 1 until height - 1) {
-                val rPrev = (y - 1) * width
-                val rCur = y * width
-                val rNext = (y + 1) * width
-                for (x in 0 until width) {
-                    val l = (data[rPrev + x].toInt() and 0xFF) +
+        // 2. Full-height horizontal rows (covers 8%..92% top to bottom — landscape/rotated stickers)
+        val rowFracs = floatArrayOf(
+            0.50f, 0.42f, 0.58f, 0.34f, 0.66f, 0.25f, 0.75f,
+            0.17f, 0.83f, 0.10f, 0.90f
+        )
+        for (fy in rowFracs) {
+            val y = (fy * height).toInt().coerceIn(1, height - 2)
+            val rPrev = (y - 1) * width
+            val rCur = y * width
+            val rNext = (y + 1) * width
+            for (x in 0 until width) {
+                hLine[x] = (
+                    (data[rPrev + x].toInt() and 0xFF) +
                         (data[rCur + x].toInt() and 0xFF) * 2 +
                         (data[rNext + x].toInt() and 0xFF)
-                    hLine[x] = l shr 2
-                }
-                val hit = decodeGrayLine(hLine, width)
-                if (hit != null) return hit
+                    ) shr 2
             }
+            decodeLineMultiPass(hLine, width)?.let { hit ->
+                record(hit)?.let { return it }
+            }
+        }
+
+        // 3. Angled diagonal scanlines (handles tilted / handheld barcodes up to ~35 deg)
+        val diagonals = arrayOf(
+            floatArrayOf(0.05f, 0.18f, 0.95f, 0.82f),
+            floatArrayOf(0.05f, 0.82f, 0.95f, 0.18f),
+            floatArrayOf(0.22f, 0.04f, 0.78f, 0.96f),
+            floatArrayOf(0.78f, 0.04f, 0.22f, 0.96f),
+            floatArrayOf(0.04f, 0.35f, 0.96f, 0.65f),
+            floatArrayOf(0.04f, 0.65f, 0.96f, 0.35f)
+        )
+        for (seg in diagonals) {
+            val len = sampleLine(data, width, height, seg[0], seg[1], seg[2], seg[3], dLine)
+            if (len >= 80) {
+                decodeLineMultiPass(dLine, len)?.let { hit ->
+                    record(hit)?.let { return it }
+                }
+            }
+        }
+
+        val single = firstHitCode ?: return null
+        return ScanResult(single, bestFormat, counts[single] ?: 1)
+    }
+
+    private fun sampleLine(
+        data: ByteArray,
+        w: Int,
+        h: Int,
+        x0f: Float,
+        y0f: Float,
+        x1f: Float,
+        y1f: Float,
+        out: IntArray
+    ): Int {
+        val x0 = x0f * (w - 1)
+        val y0 = y0f * (h - 1)
+        val x1 = x1f * (w - 1)
+        val y1 = y1f * (h - 1)
+        val dx = x1 - x0
+        val dy = y1 - y0
+        val steps = hypot(dx.toDouble(), dy.toDouble()).toInt().coerceAtMost(out.size - 1)
+        if (steps < 60) return 0
+        val inv = 1f / steps.toFloat()
+        for (i in 0 until steps) {
+            val t = i * inv
+            val px = (x0 + dx * t).roundToInt().coerceIn(0, w - 1)
+            val py = (y0 + dy * t).roundToInt().coerceIn(0, h - 1)
+            out[i] = data[py * w + px].toInt() and 0xFF
+        }
+        return steps
+    }
+
+    private fun decodeLineMultiPass(lum: IntArray, len: Int): Pair<String, String>? {
+        // Quick flat-region reject
+        var gMin = 255
+        var gMax = 0
+        var k = 0
+        while (k < len) {
+            val v = lum[k]
+            if (v < gMin) gMin = v
+            if (v > gMax) gMax = v
+            k += 3
+        }
+        val contrast = gMax - gMin
+        if (contrast < 28) return null
+
+        // Pass 1: Standard balanced local window
+        val w1 = (len / 13).coerceIn(16, 56)
+        decodeWithWindow(lum, len, w1, 6)?.let { return it }
+
+        // Pass 2: Tighter window + sensitive hysteresis for glossy glare, shadows & low light
+        val w2 = (len / 24).coerceIn(10, 30)
+        decodeWithWindow(lum, len, w2, 3)?.let { return it }
+
+        // Pass 3: Wider window for very close/large barcodes
+        if (contrast >= 45 && len > 240) {
+            val w3 = (len / 8).coerceIn(36, 92)
+            decodeWithWindow(lum, len, w3, 8)?.let { return it }
         }
         return null
     }
 
-    internal fun decodeGrayLine(lum: IntArray, len: Int): String? {
-        if (len < 60) return null
-        val runs = extractRunsAdaptive(lum, len) ?: return null
+    private fun decodeWithWindow(lum: IntArray, len: Int, halfWin: Int, bias: Int): Pair<String, String>? {
+        val runs = extractRunsAdaptive(lum, len, halfWin, bias) ?: return null
         if (runs.size < 20) return null
 
-        // Try forward first, then reversed (upside down), keeping index 0 on a dark bar
         decodeFromRuns(runs)?.let { return it }
 
+        // Reversed (upside-down) scan, preserving index 0 as a DARK bar
         val dropFirst = if ((runs.size and 1) == 0) 1 else 0
         val revLen = runs.size - dropFirst
         if (revLen < 20) return null
@@ -118,42 +223,23 @@ object BarcodeDecoder {
         return decodeFromRuns(rev)
     }
 
-    private fun decodeFromRuns(runs: IntArray): String? {
-        decodeCode128(runs)?.let { return it }
-        decodeEan13(runs)?.let { return it }
-        decodeCode39(runs)?.let { return it }
+    private fun decodeFromRuns(runs: IntArray): Pair<String, String>? {
+        decodeCode128(runs)?.let { return it to "CODE 128" }
+        decodeEan13(runs)?.let { return it to "EAN-13" }
+        decodeCode39(runs)?.let { return it to "CODE 39" }
         return null
     }
 
-    /**
-     * Converts a 1D luminance array into alternating run lengths starting with a DARK bar.
-     * Uses a sliding window adaptive threshold so shadows and glossy sticker glare stay clean.
-     */
-    private fun extractRunsAdaptive(lum: IntArray, len: Int): IntArray? {
-        // Compute global contrast guard to skip blank walls quickly
-        var gMin = 255
-        var gMax = 0
-        var i = 0
-        while (i < len) {
-            val v = lum[i]
-            if (v < gMin) gMin = v
-            if (v > gMax) gMax = v
-            i += 2
-        }
-        if (gMax - gMin < 38) return null
-
-        // Sliding window prefix sum for local threshold
+    private fun extractRunsAdaptive(lum: IntArray, len: Int, halfWin: Int, bias: Int): IntArray? {
         val prefix = IntArray(len + 1)
         for (idx in 0 until len) prefix[idx + 1] = prefix[idx] + lum[idx]
-        val halfWin = (len / 14).coerceIn(16, 48)
-        val minContrast = ((gMax - gMin) * 0.14f).toInt().coerceAtLeast(8)
 
         val out = IntArray(len)
         var runCount = 0
         var started = false
         var currentIsBar = false
         var curLen = 0
-        var prevAvg = (gMin + gMax) / 2
+        var prevAvg = 128
 
         for (idx in 0 until len) {
             val lo = (idx - halfWin).coerceAtLeast(0)
@@ -161,20 +247,17 @@ object BarcodeDecoder {
             val localMean = (prefix[hi] - prefix[lo]) / (hi - lo)
             val v = lum[idx]
             val isBar = when {
-                v < localMean - 6 -> true
-                v > localMean + 6 -> false
+                v < localMean - bias -> true
+                v > localMean + bias -> false
                 else -> if (started) currentIsBar else (v < prevAvg)
             }
             prevAvg = localMean
 
             if (!started) {
-                if (isBar) {
-                    // Only start once we've moved past an initial quiet white region
-                    if (idx > 2) {
-                        started = true
-                        currentIsBar = true
-                        curLen = 1
-                    }
+                if (isBar && idx > 2) {
+                    started = true
+                    currentIsBar = true
+                    curLen = 1
                 }
             } else {
                 if (isBar == currentIsBar) {
@@ -186,16 +269,11 @@ object BarcodeDecoder {
                 }
             }
         }
-        if (started && curLen > 0 && runCount < out.size) {
-            out[runCount++] = curLen
-        }
-        if (runCount < 18 || minContrast < 0) return null
+        if (started && curLen > 0 && runCount < out.size) out[runCount++] = curLen
+        if (runCount < 20) return null
         return out.copyOf(runCount)
     }
 
-    /**
-     * Normalized width quantization for a group of `count` runs totaling `totalModules`.
-     */
     private fun quantizeGroup(runs: IntArray, start: Int, count: Int, totalModules: Int): String? {
         var sum = 0
         for (i in 0 until count) sum += runs[start + i]
@@ -209,23 +287,18 @@ object BarcodeDecoder {
             acc += w
             sb.append(('0'.code + w).toChar())
         }
-        if (acc != totalModules) return null
-        return sb.toString()
+        return if (acc == totalModules) sb.toString() else null
     }
 
     private fun decodeCode128(runs: IntArray): String? {
-        // Start A = 103, Start B = 104, Start C = 105; Stop = 106 (7 runs, 13 modules)
-        // Each data symbol = 6 runs, 11 modules
         val maxStart = runs.size - 25
         var pos = 0
         while (pos <= maxStart) {
-            // Start symbol must begin on an even index (a BAR)
             if ((pos and 1) == 0) {
                 val pat = quantizeGroup(runs, pos, 6, 11)
                 val startCode = if (pat != null) CODE128_MAP[pat] else null
                 if (startCode == 103 || startCode == 104 || startCode == 105) {
-                    val result = tryReadCode128From(runs, pos, startCode)
-                    if (result != null) return result
+                    tryReadCode128From(runs, pos, startCode)?.let { return it }
                 }
             }
             pos++
@@ -234,11 +307,10 @@ object BarcodeDecoder {
     }
 
     private fun tryReadCode128From(runs: IntArray, startPos: Int, startCode: Int): String? {
-        // Quick bar-unit reference from start symbol
         var refSum = 0
         for (i in 0 until 6) refSum += runs[startPos + i]
         val expectedUnit = refSum / 11f
-        if (expectedUnit < 0.7f) return null
+        if (expectedUnit < 0.65f) return null
 
         val codes = ArrayList<Int>(24)
         codes.add(startCode)
@@ -246,12 +318,11 @@ object BarcodeDecoder {
         var sawStop = false
 
         while (idx + 6 <= runs.size) {
-            // Check for stop pattern (7 runs, 13 modules: "2331112")
             if (idx + 7 <= runs.size) {
                 var stopSum = 0
                 for (i in 0 until 7) stopSum += runs[idx + i]
                 val stopRatio = stopSum / expectedUnit
-                if (stopRatio in 10.5f..15.8f) {
+                if (stopRatio in 10.0f..16.5f) {
                     val stopPat = quantizeGroup(runs, idx, 7, 13)
                     if (stopPat == "2331112") {
                         sawStop = true
@@ -259,12 +330,10 @@ object BarcodeDecoder {
                     }
                 }
             }
-
-            // Read next 6-run symbol
             var symSum = 0
             for (i in 0 until 6) symSum += runs[idx + i]
             val ratio = symSum / expectedUnit
-            if (ratio < 8.4f || ratio > 13.8f) return null
+            if (ratio < 7.8f || ratio > 14.5f) return null
 
             val pat = quantizeGroup(runs, idx, 6, 11) ?: return null
             val v = CODE128_MAP[pat] ?: return null
@@ -273,16 +342,13 @@ object BarcodeDecoder {
             if (codes.size > 48) return null
         }
 
-        if (!sawStop || codes.size < 3) return null // start + >=1 data + checksum
+        if (!sawStop || codes.size < 3) return null
 
         val checkVal = codes[codes.size - 1]
         var sum = codes[0]
-        for (i in 1 until codes.size - 1) {
-            sum += codes[i] * i
-        }
+        for (i in 1 until codes.size - 1) sum += codes[i] * i
         if (sum % 103 != checkVal) return null
 
-        // Decode symbols into text
         var set = when (startCode) {
             103 -> 'A'
             104 -> 'B'
@@ -295,7 +361,6 @@ object BarcodeDecoder {
             when (set) {
                 'A' -> when {
                     c <= 63 -> sb.append((c + 32).toChar())
-                    c in 64..95 -> {} // control chars skipped
                     c == 99 -> set = 'C'
                     c == 100 -> set = 'B'
                     c == 98 && i + 1 < codes.size - 1 -> {
@@ -328,15 +393,13 @@ object BarcodeDecoder {
     }
 
     private fun decodeEan13(runs: IntArray): String? {
-        // Total EAN-13 = 3 (start) + 24 (left 6) + 5 (center) + 24 (right 6) + 3 (end) = 59 runs
         val need = 59
         if (runs.size < need) return null
         val maxStart = runs.size - need
         var pos = 0
         while (pos <= maxStart) {
             if ((pos and 1) == 0) {
-                val res = tryReadEan13From(runs, pos)
-                if (res != null) return res
+                tryReadEan13From(runs, pos)?.let { return it }
             }
             pos++
         }
@@ -344,35 +407,29 @@ object BarcodeDecoder {
     }
 
     private fun tryReadEan13From(runs: IntArray, startPos: Int): String? {
-        // Start guard: 1-1-1
         val s0 = runs[startPos]
         val s1 = runs[startPos + 1]
         val s2 = runs[startPos + 2]
         val guardAvg = (s0 + s1 + s2) / 3f
-        if (guardAvg < 0.7f) return null
-        if (abs(s0 - guardAvg) > guardAvg * 0.65f ||
-            abs(s1 - guardAvg) > guardAvg * 0.65f ||
-            abs(s2 - guardAvg) > guardAvg * 0.65f
+        if (guardAvg < 0.65f) return null
+        if (abs(s0 - guardAvg) > guardAvg * 0.72f ||
+            abs(s1 - guardAvg) > guardAvg * 0.72f ||
+            abs(s2 - guardAvg) > guardAvg * 0.72f
         ) return null
 
-        // Middle guard at startPos + 27: 1-1-1-1-1
         var midSum = 0
         for (i in 0 until 5) midSum += runs[startPos + 27 + i]
         val midAvg = midSum / 5f
-        if (midAvg < guardAvg * 0.55f || midAvg > guardAvg * 1.65f) return null
+        if (midAvg < guardAvg * 0.50f || midAvg > guardAvg * 1.80f) return null
 
-        // End guard at startPos + 56: 1-1-1
-        val endSum = runs[startPos + 56] + runs[startPos + 57] + runs[startPos + 58]
-        val endAvg = endSum / 3f
-        if (endAvg < guardAvg * 0.55f || endAvg > guardAvg * 1.65f) return null
+        val endAvg = (runs[startPos + 56] + runs[startPos + 57] + runs[startPos + 58]) / 3f
+        if (endAvg < guardAvg * 0.50f || endAvg > guardAvg * 1.80f) return null
 
         val paritySb = StringBuilder(6)
         val digits = IntArray(13)
 
-        // Left 6 digits (S-B-S-B? Wait: after B-S-B start guard, runs start with SPACE)
         for (d in 0 until 6) {
-            val offset = startPos + 3 + d * 4
-            val pat = quantizeGroup(runs, offset, 4, 7) ?: return null
+            val pat = quantizeGroup(runs, startPos + 3 + d * 4, 4, 7) ?: return null
             val idxL = EAN_L.indexOf(pat)
             if (idxL >= 0) {
                 digits[d + 1] = idxL
@@ -390,20 +447,15 @@ object BarcodeDecoder {
         if (firstDigit < 0) return null
         digits[0] = firstDigit
 
-        // Right 6 digits
         for (d in 0 until 6) {
-            val offset = startPos + 32 + d * 4
-            val pat = quantizeGroup(runs, offset, 4, 7) ?: return null
+            val pat = quantizeGroup(runs, startPos + 32 + d * 4, 4, 7) ?: return null
             val idxR = EAN_R.indexOf(pat)
             if (idxR < 0) return null
             digits[d + 7] = idxR
         }
 
-        // Verify EAN-13 mod-10 checksum
         var sum = 0
-        for (i in 0 until 12) {
-            sum += digits[i] * if (i % 2 == 0) 1 else 3
-        }
+        for (i in 0 until 12) sum += digits[i] * if (i % 2 == 0) 1 else 3
         val expectedCheck = (10 - (sum % 10)) % 10
         if (digits[12] != expectedCheck) return null
 
@@ -413,18 +465,12 @@ object BarcodeDecoder {
     }
 
     private fun decodeCode39(runs: IntArray): String? {
-        // Each character = 9 elements + 1 inter-character space (10 runs)
-        val minRuns = 29 // '*' + 1 char + '*'
+        val minRuns = 29
         if (runs.size < minRuns) return null
-
         var pos = 0
         while (pos <= runs.size - minRuns) {
-            if ((pos and 1) == 0) {
-                val firstChar = matchCode39Char(runs, pos)
-                if (firstChar == '*') {
-                    val res = readCode39From(runs, pos)
-                    if (res != null) return res
-                }
+            if ((pos and 1) == 0 && matchCode39Char(runs, pos) == '*') {
+                readCode39From(runs, pos)?.let { return it }
             }
             pos++
         }
@@ -440,7 +486,7 @@ object BarcodeDecoder {
             if (w < minW) minW = w
             if (w > maxW) maxW = w
         }
-        if (maxW < minW * 1.45f) return null
+        if (maxW < minW * 1.40f) return null
         val threshold = (minW + maxW) * 0.5f
         val sb = StringBuilder(9)
         var wideCount = 0
@@ -452,13 +498,12 @@ object BarcodeDecoder {
                 sb.append('0')
             }
         }
-        if (wideCount != 3) return null
-        return CODE39_PATTERNS[sb.toString()]
+        return if (wideCount == 3) CODE39_PATTERNS[sb.toString()] else null
     }
 
     private fun readCode39From(runs: IntArray, startPos: Int): String? {
         val sb = StringBuilder()
-        var idx = startPos + 10 // skip '*' + gap
+        var idx = startPos + 10
         while (idx + 9 <= runs.size) {
             val ch = matchCode39Char(runs, idx) ?: return null
             if (ch == '*') {

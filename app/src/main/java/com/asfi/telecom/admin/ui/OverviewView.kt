@@ -1,6 +1,7 @@
 package com.asfi.telecom.admin.ui
 
 import android.content.Context
+import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -18,9 +19,10 @@ class OverviewScreen(
     private val db: AsfiDbHelper,
     private val prefs: SessionPrefs,
     private val onNavigateTab: (String) -> Unit,
-    private val onDataChanged: () -> Unit
+    private val onDataChanged: () -> Unit,
+    private val onOpenScanner: () -> Unit = {}
 ) {
-    private var dateRange: String = "all" // today, month, all
+    private var dateRange: String = "today" // today, month, all
 
     fun build(): View {
         val lang = prefs.lang
@@ -43,54 +45,54 @@ class OverviewScreen(
             else -> transactions
         }
 
-        val todaySales = transactions.filter { it.occurredAt == todayStr && it.type != "expense" }.sumOf { it.amount }
         val totalIncome = scopedTx.filter { it.type != "expense" }.sumOf { it.amount }
         val totalExpenses = scopedTx.filter { it.type == "expense" }.sumOf { it.amount }
-        val netProfit = totalIncome - totalExpenses
+        val netCashflow = totalIncome - totalExpenses
         val totalDue = dues.sumOf { it.dueAmount }
         val cashIn = scopedTx.filter { it.type != "expense" && it.paymentMethod == "cash" }.sumOf { it.amount }
         val bkashIn = scopedTx.filter { it.type != "expense" && it.paymentMethod == "bkash" }.sumOf { it.amount }
         val nagadIn = scopedTx.filter { it.type != "expense" && it.paymentMethod == "nagad" }.sumOf { it.amount }
+        val totalUnits = products.sumOf { it.stock }
+        val stockValue = products.sumOf { it.price * it.stock }
+        val lowStock = products.count { it.stock <= 5 }
+        val pendingOrders = orders.count { it.status == "pending" || it.status == "confirmed" }
+        val activeRepairs = repairs.count { it.status != "completed" && it.status != "cancelled" }
 
-        // Header + Date Range + CSV
+        // Clean Header + Date Filter + Export
         val headerRow = UiKit.hBox(context)
-        headerRow.addView(
-            UiKit.text(context, I18n.pick(lang, "Overview", "সারাংশ"), 19f, UiColors.NAVY, bold = true, lang = lang),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        headerRow.addView(
-            UiKit.outlineBtn(context, I18n.pick(lang, "Export CSV", "CSV")) {
-                exportCsv(scopedTx)
-            }
-        )
+        val titleCol = UiKit.vBox(context)
+        titleCol.addView(UiKit.text(context, I18n.pick(lang, "Shop Dashboard", "ড্যাশবোর্ড"), 20f, UiColors.NAVY, bold = true, lang = lang))
+        titleCol.addView(UiKit.text(context, todayStr, 11f, UiColors.TEXT_MUTED, mono = true))
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(UiKit.outlineBtn(context, I18n.pick(lang, "CSV", "CSV"), minHeightDp = 42) {
+            exportCsv(scopedTx)
+        })
         root.addView(headerRow)
         root.addSpace(context, 10)
 
+        // Date Range Pills
         val rangeRow = UiKit.hBox(context)
         listOf(
             "today" to I18n.pick(lang, "Today", "আজকে"),
             "month" to I18n.pick(lang, "This Month", "এই মাস"),
             "all" to I18n.pick(lang, "All Time", "সর্বমোট")
         ).forEachIndexed { idx, (id, lbl) ->
-            val chip = UiKit.chip(context, lbl, dateRange == id) {
-                dateRange = id
-                onDataChanged()
-            }
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             if (idx > 0) lp.leftMargin = context.dp(6)
-            rangeRow.addView(chip, lp)
+            rangeRow.addView(UiKit.chip(context, lbl, dateRange == id) {
+                dateRange = id
+                onDataChanged()
+            }, lp)
         }
         root.addView(rangeRow)
         root.addSpace(context, 12)
 
-        // Seed banner if empty
+        // Starter catalog CTA if empty
         if (products.isEmpty()) {
             val seedCard = UiKit.card(context, 14, UiColors.GOLD_SOFT, UiColors.GOLD)
-            seedCard.addView(UiKit.text(context, I18n.pick(lang, "Load Starter Shop Catalog", "প্রাথমিক পণ্য ও অফার লোড করুন"), 14f, UiColors.NAVY, bold = true, lang = lang))
-            seedCard.addSpace(context, 4)
-            seedCard.addView(UiKit.text(context, I18n.pick(lang, "Seed starter accessories, repair services, flash deals, banners, and coupons.", "এক ক্লিকে দোকানের প্রাথমিক পণ্য, সার্ভিস, ফ্ল্যাশ ডিল এবং কুপন লোড করুন।"), 12f, UiColors.TEXT_SECONDARY, lang = lang))
-            seedCard.addSpace(context, 8)
-            seedCard.addView(UiKit.navyBtn(context, I18n.pick(lang, "Load Starter Catalog", "লোড করুন")) {
+            seedCard.addView(UiKit.text(context, I18n.pick(lang, "Load Starter Shop Catalog", "প্রাথমিক পণ্য লোড করুন"), 14f, UiColors.NAVY, bold = true, lang = lang))
+            seedCard.addSpace(context, 6)
+            seedCard.addView(UiKit.navyBtn(context, I18n.pick(lang, "Load Sample Products", "লোড করুন")) {
                 db.seedStarterIfEmpty(queueSync = true)
                 UiKit.toast(context, I18n.pick(lang, "Starter catalog loaded!", "তালিকা লোড হয়েছে!"))
                 onDataChanged()
@@ -98,67 +100,100 @@ class OverviewScreen(
             root.addView(seedCard)
         }
 
-        // KPI Grid (2x2 + full-width Net Profit)
-        val row1 = UiKit.hBox(context)
-        row1.addView(
-            UiKit.kpiCard(context, I18n.pick(lang, "Today's Sales", "আজকের বিক্রয়"), FormatUtil.formatBDT(todaySales), UiColors.NAVY),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
-        )
-        row1.addView(
-            UiKit.kpiCard(context, I18n.pick(lang, "Total Income", "মোট আয়"), FormatUtil.formatBDT(totalIncome), UiColors.EMERALD),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        root.addView(row1)
-        root.addSpace(context, 8)
+        // Unified Hero Financial Card
+        val hero = UiKit.heroCard(context, 16, 12)
+        val hTop = UiKit.hBox(context)
+        val hLeft = UiKit.vBox(context)
+        hLeft.addView(UiKit.text(context, I18n.pick(lang, "Total Income", "মোট আয়"), 11.5f, Color.parseColor("#CBD5E1"), bold = true, lang = lang))
+        hLeft.addView(UiKit.text(context, FormatUtil.formatBDT(totalIncome), 28f, UiColors.GOLD, bold = true, mono = true))
+        hTop.addView(hLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val netBadgeBg = if (netCashflow >= 0) Color.parseColor("#114B3E") else Color.parseColor("#5C1C23")
+        val netBadgeFg = if (netCashflow >= 0) Color.parseColor("#6EE7B7") else Color.parseColor("#FCA5A5")
+        hTop.addView(UiKit.badge(context, "Net ${FormatUtil.formatCompact(netCashflow)}", netBadgeBg, netBadgeFg, mono = true))
+        hero.addView(hTop)
 
-        val row2 = UiKit.hBox(context)
-        row2.addView(
-            UiKit.kpiCard(context, I18n.pick(lang, "Expenses", "মোট খরচ"), FormatUtil.formatBDT(totalExpenses), UiColors.RED),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
-        )
-        row2.addView(
-            UiKit.kpiCard(context, I18n.pick(lang, "Due (Baki)", "মোট বাকি"), FormatUtil.formatBDT(totalDue), UiColors.ORANGE),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        root.addView(row2)
-        root.addSpace(context, 8)
+        hero.addSpace(context, 12)
+        hero.addView(View(context).apply {
+            setBackgroundColor(Color.parseColor("#244169"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(1))
+        })
+        hero.addSpace(context, 10)
 
-        root.addView(
-            UiKit.kpiCard(
-                context,
-                I18n.pick(lang, "Net Cashflow (Income - Expenses)", "নিট আয় (আয় - খরচ)"),
-                FormatUtil.formatBDT(netProfit),
-                if (netProfit >= 0) UiColors.GOLD else UiColors.RED_SOFT,
-                bgColor = UiColors.NAVY,
-                titleColor = UiColors.BORDER_STRONG,
-                borderColor = UiColors.NAVY
-            )
-        )
-        root.addSpace(context, 10)
-
-        // Payment Breakdown
-        val payCard = UiKit.card(context, 12)
         val payRow = UiKit.hBox(context)
         listOf(
-            Triple(I18n.pick(lang, "Cash", "নগদ"), FormatUtil.formatBDT(cashIn), UiColors.EMERALD),
-            Triple("bKash", FormatUtil.formatBDT(bkashIn), UiColors.NAVY),
-            Triple("Nagad", FormatUtil.formatBDT(nagadIn), UiColors.ORANGE)
+            Triple(I18n.pick(lang, "Cash", "নগদ"), FormatUtil.formatCompact(cashIn), Color.parseColor("#6EE7B7")),
+            Triple("bKash", FormatUtil.formatCompact(bkashIn), UiColors.WHITE),
+            Triple("Nagad", FormatUtil.formatCompact(nagadIn), Color.parseColor("#FDBA74"))
         ).forEachIndexed { idx, (lbl, v, col) ->
-            val box = UiKit.vBox(context, 0).apply { gravity = Gravity.CENTER }
-            box.addView(UiKit.text(context, lbl, 11f, UiColors.TEXT_MUTED))
-            box.addView(UiKit.text(context, v, 14f, col, bold = true, mono = true))
-            payRow.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val colBox = UiKit.vBox(context).apply { gravity = Gravity.CENTER }
+            colBox.addView(UiKit.text(context, lbl, 10.5f, Color.parseColor("#94A3B8")))
+            colBox.addView(UiKit.text(context, v, 14f, col, bold = true, mono = true))
+            payRow.addView(colBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (idx < 2) {
                 payRow.addView(View(context).apply {
-                    setBackgroundColor(UiColors.BORDER)
-                    layoutParams = LinearLayout.LayoutParams(context.dp(1), context.dp(28))
+                    setBackgroundColor(Color.parseColor("#244169"))
+                    layoutParams = LinearLayout.LayoutParams(context.dp(1), context.dp(26))
                 })
             }
         }
-        payCard.addView(payRow)
-        root.addView(payCard)
+        hero.addView(payRow)
+        root.addView(hero)
 
-        // Owner Private Profit Vault
+        // Compact KPI Strip: Expenses + Due (Baki) + Stock Value
+        val kpiRow = UiKit.hBox(context)
+        kpiRow.addView(
+            UiKit.kpiCard(context, I18n.pick(lang, "Expenses", "খরচ"), FormatUtil.formatCompact(totalExpenses), UiColors.RED),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
+        )
+        kpiRow.addView(
+            UiKit.kpiCard(context, I18n.pick(lang, "Due (Baki)", "বাকি"), FormatUtil.formatCompact(totalDue), UiColors.ORANGE),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
+        )
+        kpiRow.addView(
+            UiKit.kpiCard(context, I18n.pick(lang, "Stock ($totalUnits)", "স্টক ($totalUnits)"), FormatUtil.formatCompact(stockValue), UiColors.NAVY).apply {
+                isClickable = true
+                setOnClickListener { onNavigateTab("inventory") }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(kpiRow)
+        root.addSpace(context, 14)
+
+        // Simple 2x2 Quick Actions Grid
+        root.addView(UiKit.sectionTitle(context, I18n.pick(lang, "Quick Actions", "দ্রুত কাজ"), lang))
+        root.addSpace(context, 8)
+        val qa1 = UiKit.hBox(context)
+        qa1.addView(
+            quickTile("barcode", I18n.pick(lang, "Scan & Sell", "স্ক্যান ও বিক্রয়"), UiColors.GOLD_SOFT, UiColors.NAVY) { onOpenScanner() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
+        )
+        qa1.addView(
+            quickTile("box", I18n.pick(lang, "Manage Stock", "স্টক পরিচালনা"), UiColors.NAVY_SOFT, UiColors.NAVY) { onNavigateTab("inventory") },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(qa1)
+        root.addSpace(context, 8)
+        val qa2 = UiKit.hBox(context)
+        qa2.addView(
+            quickTile("cash", I18n.pick(lang, "Log Expense", "খরচ লিখুন"), UiColors.RED_BG, UiColors.RED) { onNavigateTab("expenses") },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) }
+        )
+        qa2.addView(
+            quickTile("wallet", I18n.pick(lang, "Due (Baki)", "বাকি খাতা"), UiColors.ORANGE_SOFT, UiColors.ORANGE) { onNavigateTab("dues") },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(qa2)
+        root.addSpace(context, 14)
+
+        // Status Alerts Strip
+        val alertRow = UiKit.hBox(context)
+        alertRow.addView(alertTile(I18n.pick(lang, "Low Stock", "কম স্টক"), lowStock, if (lowStock > 0) UiColors.ORANGE else UiColors.EMERALD) { onNavigateTab("inventory") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+        alertRow.addView(alertTile(I18n.pick(lang, "Orders", "অর্ডার"), pendingOrders, if (pendingOrders > 0) UiColors.BLUE else UiColors.TEXT_MUTED) { onNavigateTab("catalog") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+        alertRow.addView(alertTile(I18n.pick(lang, "Repairs", "সার্ভিসিং"), activeRepairs, if (activeRepairs > 0) UiColors.NAVY else UiColors.TEXT_MUTED) { onNavigateTab("catalog") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(alertRow)
+        root.addSpace(context, 12)
+
+        // Owner Private Profit Vault (compact & clean)
         if (prefs.isOwnerMode) {
             val scopedLogs = when (dateRange) {
                 "today" -> profitLogs.filter { it.occurredAt == todayStr }
@@ -174,37 +209,30 @@ class OverviewScreen(
                     cogs += unitCost * it.qty
                 }
             }
-            val grossProfit = grossSales - cogs
-            val trueNet = grossProfit - totalExpenses
+            val trueNet = (grossSales - cogs) - totalExpenses
             val hidden = prefs.hideProfit
             val mask: (String) -> String = { if (hidden) "••••" else it }
 
             val vaultCard = UiKit.card(context, 14)
             val vHead = UiKit.hBox(context)
             vHead.addView(
-                UiKit.text(context, I18n.pick(lang, "Owner Private Profit", "মালিকের গোপন লাভ-ক্ষতি"), 14f, UiColors.NAVY, bold = true, lang = lang),
+                UiKit.text(context, I18n.pick(lang, "Private Profit", "গোপন লাভ-ক্ষতি"), 13.5f, UiColors.NAVY, bold = true, lang = lang),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
             vHead.addView(
-                UiKit.safeButton(
+                UiKit.softBtn(
                     context,
                     if (hidden) I18n.pick(lang, "Show", "দেখুন") else I18n.pick(lang, "Hide", "লুকান"),
-                    UiColors.NAVY,
-                    UiColors.GOLD,
-                    minHeightDp = 40,
-                    sizeSp = 12f
-                ) {
-                    prefs.hideProfit = !prefs.hideProfit
-                    onDataChanged()
-                }
+                    UiColors.NAVY, UiColors.GOLD, minHeightDp = 40
+                ) { prefs.hideProfit = !prefs.hideProfit; onDataChanged() }
             )
             vaultCard.addView(vHead)
-            vaultCard.addView(UiKit.divider(context))
-            val vr1 = UiKit.hBox(context)
-            vr1.addView(miniStat(I18n.pick(lang, "POS Sales", "POS বিক্রয়"), mask(FormatUtil.formatBDT(grossSales)), UiColors.NAVY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            vr1.addView(miniStat("COGS", mask(FormatUtil.formatBDT(cogs)), UiColors.TEXT_SECONDARY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            vr1.addView(miniStat(I18n.pick(lang, "True Net", "আসল লাভ"), mask(FormatUtil.formatBDT(trueNet)), if (hidden || trueNet >= 0) UiColors.EMERALD else UiColors.RED), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            vaultCard.addView(vr1)
+            vaultCard.addSpace(context, 8)
+            val vr = UiKit.hBox(context)
+            vr.addView(miniStat(I18n.pick(lang, "POS Sales", "POS বিক্রয়"), mask(FormatUtil.formatCompact(grossSales)), UiColors.NAVY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            vr.addView(miniStat("COGS", mask(FormatUtil.formatCompact(cogs)), UiColors.TEXT_SECONDARY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            vr.addView(miniStat(I18n.pick(lang, "True Net", "আসল লাভ"), mask(FormatUtil.formatCompact(trueNet)), if (hidden || trueNet >= 0) UiColors.EMERALD else UiColors.RED), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            vaultCard.addView(vr)
             root.addView(vaultCard)
         }
 
@@ -227,68 +255,77 @@ class OverviewScreen(
             UiKit.text(context, I18n.pick(lang, "7-Day Cashflow", "৭ দিনের আয়-ব্যয়"), 14f, UiColors.NAVY, bold = true, lang = lang),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        chHead.addView(UiKit.badge(context, I18n.pick(lang, "In", "আয়"), UiColors.EMERALD_SOFT, UiColors.EMERALD))
+        chHead.addView(UiKit.badge(context, I18n.pick(lang, "In", "আয়"), UiColors.EMERALD_BG, UiColors.EMERALD))
         chHead.addHSpace(context, 6)
-        chHead.addView(UiKit.badge(context, I18n.pick(lang, "Out", "ব্যয়"), UiColors.RED_SOFT, UiColors.RED))
+        chHead.addView(UiKit.badge(context, I18n.pick(lang, "Out", "ব্যয়"), UiColors.RED_BG, UiColors.RED))
         chartCard.addView(chHead)
         chartCard.addSpace(context, 8)
         chartCard.addView(CashflowChartView(context, days))
         root.addView(chartCard)
 
-        // Alerts Strip
-        val lowStock = products.count { it.stock <= 5 }
-        val pendingOrders = orders.count { it.status == "pending" || it.status == "confirmed" }
-        val activeRepairs = repairs.count { it.status != "completed" && it.status != "cancelled" }
-
-        val alertRow = UiKit.hBox(context)
-        alertRow.addView(alertTile(I18n.pick(lang, "Low Stock", "কম স্টক"), lowStock, if (lowStock > 0) UiColors.ORANGE else UiColors.EMERALD) { onNavigateTab("restock") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
-        alertRow.addView(alertTile(I18n.pick(lang, "Orders", "অর্ডার"), pendingOrders, if (pendingOrders > 0) UiColors.BLUE else UiColors.TEXT_MUTED) { onNavigateTab("catalog") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
-        alertRow.addView(alertTile(I18n.pick(lang, "Repairs", "সার্ভিসিং"), activeRepairs, if (activeRepairs > 0) UiColors.NAVY else UiColors.TEXT_MUTED) { onNavigateTab("catalog") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(alertRow)
-        root.addSpace(context, 12)
-
-        // Quick Actions
-        val qRow = UiKit.hBox(context)
-        qRow.addView(UiKit.goldBtn(context, I18n.pick(lang, "+ New Sale", "+ নতুন বিক্রয়")) { onNavigateTab("sales") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) })
-        qRow.addView(UiKit.navyBtn(context, I18n.pick(lang, "+ Restock", "+ রিস্টক")) { onNavigateTab("restock") }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(qRow)
-        root.addSpace(context, 14)
-
-        // Recent Ledger
-        root.addView(UiKit.text(context, I18n.pick(lang, "Recent Ledger", "সাম্প্রতিক হিসাব"), 14f, UiColors.NAVY, bold = true, lang = lang))
-        root.addSpace(context, 8)
+        // Recent Activity
+        root.addSpace(context, 4)
+        root.addView(UiKit.sectionTitle(context, I18n.pick(lang, "Recent Activity", "সাম্প্রতিক হিসাব"), lang, I18n.pick(lang, "New Sale", "বিক্রয়")) {
+            onNavigateTab("sales")
+        })
+        root.addSpace(context, 6)
         if (scopedTx.isEmpty()) {
-            root.addView(UiKit.emptyState(context, I18n.pick(lang, "No transactions yet. Record a sale in POS or an expense.", "এখনো কোনো হিসাব নেই। বিক্রয় বা খরচ যোগ করুন।"), lang))
+            root.addView(UiKit.emptyState(context, I18n.pick(lang, "No entries in this period yet.", "এই সময়ে কোনো হিসাব নেই।"), lang, "chart"))
         } else {
-            scopedTx.take(15).forEach { tx ->
-                val item = UiKit.card(context, 12)
-                val top = UiKit.hBox(context)
-                val left = UiKit.vBox(context)
-                left.addView(UiKit.text(context, tx.title, 13f, UiColors.TEXT_PRIMARY, bold = true, lang = lang))
-                left.addView(UiKit.text(context, "${tx.occurredAt} · ${I18n.txTypeLabel(tx.type, lang)} · ${I18n.paymentMethodLabel(tx.paymentMethod, lang)}", 11f, UiColors.TEXT_MUTED, lang = lang))
-                top.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            scopedTx.take(12).forEach { tx ->
                 val isExp = tx.type == "expense"
-                top.addView(UiKit.text(context, (if (isExp) "-" else "+") + FormatUtil.formatBDT(tx.amount), 14f, if (isExp) UiColors.RED else UiColors.EMERALD, bold = true, mono = true))
-                item.addView(top)
+                val item = UiKit.card(context, 12, bottomMarginDp = 8)
+                val row = UiKit.hBox(context)
+                val dot = AppIconView(
+                    context,
+                    if (isExp) "cash" else "bag",
+                    if (isExp) UiColors.RED else UiColors.EMERALD
+                ).apply {
+                    setCompatBackground(roundedBg(context, if (isExp) UiColors.RED_BG else UiColors.EMERALD_BG, 0, 0, 10))
+                    setPadding(context.dp(9), context.dp(9), context.dp(9), context.dp(9))
+                    layoutParams = LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { rightMargin = context.dp(10) }
+                }
+                row.addView(dot)
+                val left = UiKit.vBox(context)
+                left.addView(UiKit.text(context, tx.title, 13f, UiColors.TEXT_PRIMARY, bold = true, lang = lang, maxLines = 1))
+                left.addView(UiKit.text(context, "${tx.occurredAt} · ${I18n.paymentMethodLabel(tx.paymentMethod, lang)}", 11f, UiColors.TEXT_MUTED, lang = lang))
+                row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(UiKit.text(context, (if (isExp) "-" else "+") + FormatUtil.formatBDT(tx.amount), 14f, if (isExp) UiColors.RED else UiColors.EMERALD, bold = true, mono = true))
+                item.addView(row)
                 root.addView(item)
             }
         }
         return root
     }
 
+    private fun quickTile(iconKind: String, label: String, iconBg: Int, iconColor: Int, onClick: () -> Unit): LinearLayout =
+        UiKit.hBox(context).apply {
+            setCompatBackground(roundedBg(context, UiColors.WHITE, UiColors.BORDER, 1, 14))
+            setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
+            minimumHeight = context.dp(60)
+            isClickable = true
+            setOnClickListener { onClick() }
+            addView(AppIconView(context, iconKind, iconColor, UiColors.RED).apply {
+                setCompatBackground(roundedBg(context, iconBg, 0, 0, 10))
+                setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
+                layoutParams = LinearLayout.LayoutParams(context.dp(38), context.dp(38)).apply { rightMargin = context.dp(10) }
+            })
+            addView(UiKit.text(context, label, 12.5f, UiColors.NAVY, bold = true, maxLines = 2))
+        }
+
     private fun miniStat(label: String, value: String, color: Int): LinearLayout = UiKit.vBox(context).apply {
-        addView(UiKit.text(context, label, 10f, UiColors.TEXT_MUTED))
-        addView(UiKit.text(context, value, 14f, color, bold = true, mono = true))
+        addView(UiKit.text(context, label, 10.5f, UiColors.TEXT_MUTED))
+        addView(UiKit.text(context, value, 14.5f, color, bold = true, mono = true))
     }
 
     private fun alertTile(label: String, count: Int, accent: Int, onClick: () -> Unit): LinearLayout =
-        UiKit.vBox(context, 10).apply {
+        UiKit.vBox(context, 11).apply {
             gravity = Gravity.CENTER
-            setCompatBackground(roundedBg(context, UiColors.WHITE, UiColors.BORDER, 1, 10))
+            setCompatBackground(roundedBg(context, UiColors.WHITE, UiColors.BORDER, 1, 14))
             isClickable = true
             setOnClickListener { onClick() }
-            addView(UiKit.text(context, count.toString(), 18f, accent, bold = true, mono = true))
-            addView(UiKit.text(context, label, 11f, UiColors.TEXT_SECONDARY, bold = true))
+            addView(UiKit.text(context, count.toString(), 20f, accent, bold = true, mono = true))
+            addView(UiKit.text(context, label, 11f, UiColors.TEXT_SECONDARY, bold = true, maxLines = 1))
         }
 
     private fun exportCsv(list: List<com.asfi.telecom.admin.model.Transaction>) {

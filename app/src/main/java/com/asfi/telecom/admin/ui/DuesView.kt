@@ -2,7 +2,12 @@ package com.asfi.telecom.admin.ui
 
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -28,52 +33,73 @@ class DuesScreen(
         val root = UiKit.vBox(context, 14)
         val dues = db.getDues()
         val totalOutstanding = dues.sumOf { it.dueAmount }
+        val totalCollected = dues.sumOf { it.paidAmount }
+        val unpaidCount = dues.count { it.status == "unpaid" }
+        val partialCount = dues.count { it.status == "partial" }
 
-        root.addView(UiKit.text(context, I18n.pick(lang, "Due (Baki) Ledger", "বাকি খাতা"), 19f, UiColors.NAVY, bold = true, lang = lang))
-        root.addSpace(context, 8)
-        root.addView(
-            UiKit.kpiCard(
-                context,
-                I18n.pick(lang, "Total Outstanding Due", "মোট পাওনা (বাকি)"),
-                FormatUtil.formatBDT(totalOutstanding),
-                UiColors.ORANGE,
-                bgColor = UiColors.ORANGE_SOFT,
-                titleColor = UiColors.ORANGE,
-                borderColor = UiColors.ORANGE
-            )
-        )
-        root.addSpace(context, 8)
+        // Header + Add button
+        val head = UiKit.hBox(context)
+        val titleCol = UiKit.vBox(context)
+        titleCol.addView(UiKit.text(context, I18n.pick(lang, "Due (Baki) Book", "বাকি খাতা"), 20f, UiColors.NAVY, bold = true, lang = lang))
+        titleCol.addView(UiKit.text(context, I18n.pick(lang, "Track customer credit & payments", "ক্রেতার বাকি ও আদায়ের হিসাব"), 11.5f, UiColors.TEXT_MUTED, lang = lang))
+        head.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(UiKit.goldBtn(context, I18n.pick(lang, "+ Add", "+ নতুন"), minHeightDp = 44) { showAddDueDialog(lang) })
+        root.addView(head)
+        root.addSpace(context, 12)
+
+        // Hero Summary Card
+        val hero = UiKit.heroCard(context, 15, 12)
+        val hRow = UiKit.hBox(context)
+        val left = UiKit.vBox(context)
+        left.addView(UiKit.text(context, I18n.pick(lang, "Total Outstanding Due", "মোট পাওনা (বাকি)"), 11.5f, Color.parseColor("#CBD5E1"), bold = true, lang = lang))
+        left.addView(UiKit.text(context, FormatUtil.formatBDT(totalOutstanding), 26f, Color.parseColor("#FDBA74"), bold = true, mono = true))
+        hRow.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val right = UiKit.vBox(context).apply { gravity = Gravity.END }
+        right.addView(UiKit.badge(context, "$unpaidCount Unpaid · $partialCount Partial", Color.parseColor("#1D3960"), Color.parseColor("#FDE68A")))
+        right.addSpace(context, 4)
+        right.addView(UiKit.text(context, "${I18n.pick(lang, "Collected", "আদায়")}: ${FormatUtil.formatCompact(totalCollected)}", 11f, Color.parseColor("#6EE7B7"), mono = true))
+        hRow.addView(right)
+        hero.addView(hRow)
+        root.addView(hero)
 
         lastReceipt?.let { (phone, text) ->
-            val rCard = UiKit.card(context, 12, UiColors.EMERALD_SOFT, UiColors.EMERALD)
+            val rCard = UiKit.card(context, 12, UiColors.EMERALD_BG, UiColors.EMERALD)
             rCard.addView(UiKit.text(context, I18n.pick(lang, "Payment collected!", "বাকি আদায় সম্পন্ন!"), 13f, UiColors.EMERALD, bold = true, lang = lang))
             rCard.addSpace(context, 6)
             val bRow = UiKit.hBox(context)
-            bRow.addView(UiKit.navyBtn(context, "WhatsApp") { UiKit.shareWhatsApp(context, phone, text) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
-            bRow.addView(UiKit.outlineBtn(context, I18n.pick(lang, "Copy", "কপি")) { UiKit.copyToClipboard(context, "Due Receipt", text) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
-            bRow.addView(UiKit.outlineBtn(context, "×") { lastReceipt = null; onDataChanged() })
+            bRow.addView(UiKit.navyBtn(context, "WhatsApp", minHeightDp = 44) { UiKit.shareWhatsApp(context, phone, text) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+            bRow.addView(UiKit.outlineBtn(context, I18n.pick(lang, "Copy", "কপি"), minHeightDp = 44) { UiKit.copyToClipboard(context, "Due Receipt", text) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+            bRow.addView(UiKit.outlineBtn(context, "×", minHeightDp = 44) { lastReceipt = null; onDataChanged() })
             rCard.addView(bRow)
             root.addView(rCard)
         }
 
-        // Add New Due button
-        root.addView(UiKit.goldBtn(context, I18n.pick(lang, "+ Add Customer Due (Baki)", "+ নতুন বাকি যোগ করুন")) { showAddDueDialog(lang) })
-        root.addSpace(context, 10)
-
         // Status filter chips
         val fRow = UiKit.hBox(context)
-        listOf("all" to I18n.pick(lang, "All", "সব"), "unpaid" to I18n.pick(lang, "Unpaid", "বাকি"), "partial" to I18n.pick(lang, "Partial", "আংশিক"), "settled" to I18n.pick(lang, "Settled", "পরিশোধ")).forEachIndexed { idx, (id, lbl) ->
-            fRow.addView(UiKit.chip(context, lbl, filterStatus == id) { filterStatus = id; onDataChanged() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (idx > 0) leftMargin = context.dp(6) })
+        listOf(
+            "all" to I18n.pick(lang, "All", "সব"),
+            "unpaid" to I18n.pick(lang, "Unpaid", "বাকি"),
+            "partial" to I18n.pick(lang, "Partial", "আংশিক"),
+            "settled" to I18n.pick(lang, "Settled", "পরিশোধ")
+        ).forEachIndexed { idx, (id, lbl) ->
+            fRow.addView(
+                UiKit.chip(context, lbl, filterStatus == id) { filterStatus = id; onDataChanged() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (idx > 0) leftMargin = context.dp(6) }
+            )
         }
         root.addView(fRow)
-        root.addSpace(context, 8)
+        root.addSpace(context, 10)
 
-        val searchEt = UiKit.input(context, I18n.pick(lang, "Filter by name or phone...", "নাম বা ফোন দিয়ে খুঁজুন..."), search)
+        // Search
+        val sCard = UiKit.card(context, 10, UiColors.WHITE, UiColors.BORDER, 14, 10)
+        val searchEt = UiKit.input(context, I18n.pick(lang, "Search customer name or phone...", "নাম বা ফোন দিয়ে খুঁজুন..."), search).apply {
+            setCompatBackground(roundedBg(context, UiColors.MUTED_BG, 0, 0, 10))
+        }
         val sRow = UiKit.hBox(context)
         sRow.addView(searchEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
-        sRow.addView(UiKit.outlineBtn(context, I18n.pick(lang, "Filter", "খুঁজুন")) { search = searchEt.text.toString(); onDataChanged() })
-        root.addView(sRow)
-        root.addSpace(context, 10)
+        sRow.addView(UiKit.navyBtn(context, I18n.pick(lang, "Go", "খুঁজুন"), minHeightDp = 48) { search = searchEt.text.toString(); onDataChanged() })
+        sCard.addView(sRow)
+        root.addView(sCard)
 
         val q = search.trim().lowercase()
         val filtered = dues
@@ -81,48 +107,63 @@ class DuesScreen(
             .filter { q.isEmpty() || it.customerName.lowercase().contains(q) || it.phone.lowercase().contains(q) || it.description.lowercase().contains(q) }
 
         if (filtered.isEmpty()) {
-            root.addView(UiKit.emptyState(context, I18n.pick(lang, "No due accounts found.", "কোনো বাকি হিসাব নেই।"), lang))
+            root.addView(UiKit.emptyState(context, I18n.pick(lang, "No due accounts found.", "কোনো বাকি হিসাব নেই।"), lang, "wallet"))
         } else {
             filtered.forEach { d ->
-                val c = UiKit.card(context, 12)
+                val c = UiKit.card(context, 13, bottomMarginDp = 10)
                 val top = UiKit.hBox(context)
                 val left = UiKit.vBox(context)
-                left.addView(UiKit.text(context, d.customerName, 14f, UiColors.NAVY, bold = true, lang = lang))
-                left.addView(UiKit.text(context, d.phone, 12f, UiColors.TEXT_MUTED, mono = true))
+                left.addView(UiKit.text(context, d.customerName, 14.5f, UiColors.NAVY, bold = true, lang = lang))
+                left.addView(UiKit.text(context, d.phone, 11.5f, UiColors.TEXT_MUTED, mono = true))
                 top.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 val (bg, fg) = when (d.status) {
-                    "settled" -> UiColors.EMERALD_SOFT to UiColors.EMERALD
+                    "settled" -> UiColors.EMERALD_BG to UiColors.EMERALD
                     "partial" -> UiColors.BLUE_SOFT to UiColors.BLUE
-                    else -> UiColors.RED_SOFT to UiColors.RED
+                    else -> UiColors.RED_BG to UiColors.RED
                 }
                 top.addView(UiKit.badge(context, I18n.dueStatusLabel(d.status, lang), bg, fg))
                 c.addView(top)
-                c.addSpace(context, 4)
-                c.addView(UiKit.text(context, d.description, 12f, UiColors.TEXT_SECONDARY, lang = lang))
+                c.addSpace(context, 5)
+                c.addView(UiKit.text(context, d.description, 12.5f, UiColors.TEXT_SECONDARY, lang = lang))
+                c.addSpace(context, 8)
+                c.addView(repayProgressBar(d.paidAmount, d.totalAmount))
                 c.addSpace(context, 6)
                 val stats = UiKit.hBox(context)
-                stats.addView(UiKit.text(context, "Total: ${FormatUtil.formatBDT(d.totalAmount)}  ·  Paid: ${FormatUtil.formatBDT(d.paidAmount)}", 11f, UiColors.TEXT_MUTED, mono = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                stats.addView(UiKit.text(context, FormatUtil.formatBDT(d.dueAmount), 15f, if (d.dueAmount > 0) UiColors.RED else UiColors.EMERALD, bold = true, mono = true))
+                stats.addView(UiKit.text(context, "Paid ${FormatUtil.formatBDT(d.paidAmount)} / ${FormatUtil.formatBDT(d.totalAmount)}", 11f, UiColors.TEXT_MUTED, mono = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                stats.addView(UiKit.text(context, FormatUtil.formatBDT(d.dueAmount), 16f, if (d.dueAmount > 0) UiColors.RED else UiColors.EMERALD, bold = true, mono = true))
                 c.addView(stats)
                 c.addSpace(context, 8)
                 val btns = UiKit.hBox(context)
                 if (d.dueAmount > 0) {
-                    btns.addView(UiKit.goldBtn(context, I18n.pick(lang, "Collect", "আদায়")) { showCollectDialog(d, lang) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+                    btns.addView(UiKit.goldBtn(context, I18n.pick(lang, "Collect", "আদায়"), minHeightDp = 44) { showCollectDialog(d, lang) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
                 }
-                btns.addView(UiKit.outlineBtn(context, "WhatsApp") {
+                btns.addView(UiKit.outlineBtn(context, "WhatsApp", minHeightDp = 44) {
                     UiKit.shareWhatsApp(context, d.phone, I18n.formatDueReceipt(lang, d, 0.0))
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
                 btns.addView(UiKit.dangerBtn(context, "×") {
-                    UiKit.confirmDelete(context, lang, d.customerName) {
-                        db.deleteDue(d.id)
-                        onDataChanged()
-                    }
+                    UiKit.confirmDelete(context, lang, d.customerName) { db.deleteDue(d.id); onDataChanged() }
                 })
                 c.addView(btns)
                 root.addView(c)
             }
         }
         return root
+    }
+
+    private fun repayProgressBar(paid: Double, total: Double): View {
+        val ratio = if (total > 0) (paid / total).toFloat().coerceIn(0f, 1f) else 0f
+        return object : View(context) {
+            private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UiColors.MUTED_BG }
+            private val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (ratio >= 1f) UiColors.EMERALD else UiColors.BLUE }
+            override fun onMeasure(wSpec: Int, hSpec: Int) { setMeasuredDimension(MeasureSpec.getSize(wSpec), context.dp(6)) }
+            override fun onDraw(canvas: Canvas) {
+                val r = height / 2f
+                canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, bg)
+                if (ratio > 0f) {
+                    canvas.drawRoundRect(RectF(0f, 0f, (width * ratio).coerceAtLeast(height.toFloat()), height.toFloat()), r, r, fg)
+                }
+            }
+        }
     }
 
     private fun showAddDueDialog(lang: String) {
@@ -140,7 +181,7 @@ class DuesScreen(
 
         AlertDialog.Builder(context)
             .setTitle(I18n.pick(lang, "Add Customer Due", "নতুন বাকি হিসাব"))
-            .setView(box)
+            .setView(android.widget.ScrollView(context).apply { addView(box) })
             .setPositiveButton(I18n.pick(lang, "Save", "সেভ")) { _, _ ->
                 val name = FormatUtil.clampString(nameEt.text.toString(), 100)
                 val phone = FormatUtil.clampString(phoneEt.text.toString(), 20)
@@ -171,19 +212,18 @@ class DuesScreen(
         val buttons = ArrayList<android.widget.TextView>()
         val ids = listOf("cash" to "Cash", "bkash" to "bKash", "nagad" to "Nagad")
         ids.forEachIndexed { idx, (id, lbl) ->
-            lateinit var tv: android.widget.TextView
-            tv = UiKit.chip(context, lbl, chosenMethod == id) {
+            val tv = UiKit.chip(context, lbl, chosenMethod == id) {
                 chosenMethod = id
                 buttons.forEachIndexed { i, b ->
                     val act = ids[i].first == chosenMethod
                     b.setTextColor(if (act) UiColors.WHITE else UiColors.TEXT_SECONDARY)
-                    b.setCompatBackground(roundedBg(context, if (act) UiColors.NAVY else UiColors.WHITE, if (act) UiColors.NAVY else UiColors.BORDER_STRONG, 1, 18))
+                    b.setCompatBackground(roundedBg(context, if (act) UiColors.NAVY else UiColors.WHITE, if (act) UiColors.NAVY else UiColors.BORDER, 1, 20))
                 }
             }
             buttons.add(tv)
-            mRow.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { if (idx > 0) leftMargin = context.dp(6) })
+            mRow.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx > 0) leftMargin = context.dp(6) })
         }
-        box.addSpace(context, 6)
+        box.addSpace(context, 8)
         box.addView(mRow)
 
         AlertDialog.Builder(context)
@@ -202,17 +242,9 @@ class DuesScreen(
                 db.saveDue(updated)
                 db.saveTransaction(
                     Transaction(
-                        id = FormatUtil.generateDocId("tx"),
-                        type = "due_collection",
-                        category = "due_collection",
-                        title = FormatUtil.clampString("${I18n.pick(lang, "Due Collection", "বাকি আদায়")}: ${due.customerName}", 140),
-                        amount = pay,
-                        paymentMethod = chosenMethod,
-                        customerName = due.customerName,
-                        phone = due.phone,
-                        dueId = due.id,
-                        notes = due.description.take(300),
-                        occurredAt = FormatUtil.todayIsoDate()
+                        FormatUtil.generateDocId("tx"), "due_collection", "due_collection",
+                        FormatUtil.clampString("${I18n.pick(lang, "Due Collection", "বাকি আদায়")}: ${due.customerName}", 140),
+                        pay, chosenMethod, due.customerName, due.phone, due.id, due.description.take(300), FormatUtil.todayIsoDate()
                     )
                 )
                 lastReceipt = due.phone to I18n.formatDueReceipt(lang, updated, pay)

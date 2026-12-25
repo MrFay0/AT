@@ -1,6 +1,7 @@
 package com.asfi.telecom.admin.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -8,7 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.Rect
 import android.hardware.Camera
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
@@ -20,6 +21,7 @@ import android.os.Looper
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -37,9 +39,13 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
- * Full-screen live camera barcode scanner built with android.hardware.Camera so it runs
- * natively on Android 4.1.2 (API 16) through modern Android (API 36) with zero extra SDKs.
- * Supports Code 128 (Asfi Telecom AT-XXXXXX stickers), EAN-13, and Code 39.
+ * Full-frame, focus-fixed native camera barcode scanner for Android 4.1.2 (API 16) through API 36.
+ * Fixes common camera focus issues:
+ * - Never spams autoFocus() on continuous-focus cameras (prevents lens hunting/locking).
+ * - Proper tap-to-focus with FocusAreas & MeteringAreas mapped through display orientation.
+ * - Aspect-ratio-preserving preview layout (eliminates stretched bar widths).
+ * - Macro / Auto focus mode toggle and hardware Zoom buttons for tiny battery/SIM labels.
+ * - Scans ANYWHERE inside the full frame (rows + columns + diagonals).
  */
 @Suppress("DEPRECATION")
 class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.PreviewCallback {
@@ -50,19 +56,34 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         private const val REQ_CAMERA_PERMISSION = 4102
     }
 
+    private lateinit var previewFrame: FrameLayout
     private lateinit var surfaceView: SurfaceView
-    private lateinit var overlayView: ScannerOverlayView
+    private lateinit var overlayView: FullFrameScannerOverlay
     private lateinit var statusTv: TextView
+    private lateinit var formatTv: TextView
     private lateinit var torchBtn: TextView
+    private lateinit var macroBtn: TextView
+    private lateinit var zoomRow: LinearLayout
+    private lateinit var zoomLabelTv: TextView
     private lateinit var permissionBox: LinearLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
 
     private var camera: Camera? = null
+    private var cameraId = 0
+    private var displayOrientation = 90
     private var surfaceReady = false
     private var torchOn = false
     private var hasTorch = false
+    private var hasMacro = false
+    private var macroActive = false
+    private var continuousSupported = false
+    private var maxZoom = 0
+    private var currentZoom = 0
+    private var isFocusing = false
     private var finishedWithResult = false
+    private var focusSupportedAreas = 0
+    private var meteringSupportedAreas = 0
 
     @Volatile
     private var decoding = false
@@ -75,56 +96,78 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lang = "en"
 
-    private val autoFocusRunnable = object : Runnable {
+    private val revertContinuousRunnable = Runnable {
+        if (!finishedWithResult && !macroActive && continuousSupported) {
+            restoreContinuousFocus()
+        }
+    }
+
+    private val legacyFocusRunnable = object : Runnable {
         override fun run() {
-            triggerAutoFocus()
-            if (camera != null && !finishedWithResult) {
-                mainHandler.postDelayed(this, 2400L)
+            val cam = camera
+            if (cam != null && !finishedWithResult && !continuousSupported && !isFocusing) {
+                startSafeAutoFocus(null, null, showIndicator = false)
+            }
+            if (cam != null && !finishedWithResult && !continuousSupported) {
+                mainHandler.postDelayed(this, 3200L)
             }
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lang = (application as? AsfiAdminApp)?.prefs?.lang ?: "en"
         val customTitle = intent?.getStringExtra(EXTRA_TITLE)
-            ?: I18n.pick(lang, "Scan Barcode", "বারকোড স্ক্যান")
+            ?: I18n.pick(lang, "Scan Anywhere", "যেকোনো জায়গায় স্ক্যান")
 
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        // Camera preview surface
+        previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this).apply {
             holder.addCallback(this@BarcodeScannerActivity)
-            if (Build.VERSION.SDK_INT < 11) {
-                holder.setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS)
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_DOWN) {
+                    val tx = ev.x
+                    val ty = ev.y
+                    overlayView.showFocusPoint(tx, ty, locked = false)
+                    startSafeAutoFocus(tx / v.width.coerceAtLeast(1), ty / v.height.coerceAtLeast(1), showIndicator = true)
+                    true
+                } else false
             }
-            setOnClickListener { triggerAutoFocus() }
         }
-        root.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        previewFrame.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        )
+        root.addView(
+            previewFrame,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
 
-        // Navy/Gold viewfinder reticle overlay
-        overlayView = ScannerOverlayView(this)
-        root.addView(overlayView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        overlayView = FullFrameScannerOverlay(this)
+        root.addView(
+            overlayView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
 
         // Camera permission denied / unavailable panel
         permissionBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(24), dp(28), dp(24))
-            setBackgroundColor(Color.parseColor("#E60B1F3A"))
+            setCompatBackground(roundedBg(this@BarcodeScannerActivity, Color.parseColor("#E60B1F3A"), UiColors.GOLD, 1, 16))
             visibility = View.GONE
         }
         permissionBox.addView(
             UiKit.text(
                 this,
-                I18n.pick(lang, "Camera access is needed to scan barcodes", "বারকোড স্ক্যান করতে ক্যামেরার অনুমতি প্রয়োজন"),
+                I18n.pick(lang, "Camera access is required to scan barcodes", "বারকোড স্ক্যান করতে ক্যামেরা অনুমতি দিন"),
                 15f, UiColors.WHITE, bold = true, lang = lang
             ).apply { gravity = Gravity.CENTER }
         )
         permissionBox.addSpace(this, 12)
-        permissionBox.addView(UiKit.goldBtn(this, I18n.pick(lang, "Grant Camera Permission", "ক্যামেরা অনুমতি দিন")) {
+        permissionBox.addView(UiKit.goldBtn(this, I18n.pick(lang, "Allow Camera", "অনুমতি দিন")) {
             requestCameraPermissionIfNeeded()
         })
         permissionBox.addSpace(this, 8)
@@ -137,14 +180,16 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         )
         root.addView(
             permissionBox,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                leftMargin = dp(20); rightMargin = dp(20)
+            }
         )
 
-        // Top Bar (Back + Title + Torch)
+        // Top Bar (Back + Title + Flash + Macro)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#CC0B1F3A"))
+            setBackgroundColor(Color.parseColor("#B8071529"))
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
         val backBtn = TextView(this).apply {
@@ -152,7 +197,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTextColor(UiColors.WHITE)
-            setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.NAVY_SURFACE, 0, 0, 8))
+            setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.NAVY_SURFACE, 0, 0, 12))
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(10) }
             isClickable = true
             contentDescription = I18n.pick(lang, "Back", "পিছনে")
@@ -161,87 +206,106 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         topBar.addView(backBtn)
 
         val titleCol = UiKit.vBox(this)
-        titleCol.addView(UiKit.text(this, customTitle, 16f, UiColors.WHITE, bold = true, lang = lang))
-        titleCol.addView(UiKit.text(this, "Code 128 · EAN-13 · Code 39", 11f, UiColors.GOLD, mono = true))
+        titleCol.addView(UiKit.text(this, customTitle, 15.5f, UiColors.WHITE, bold = true, lang = lang, maxLines = 1))
+        formatTv = UiKit.text(this, I18n.pick(lang, "Full Frame · Auto Focus", "ফুল ফ্রেম · অটো ফোকাস"), 10.5f, UiColors.GOLD, mono = false, lang = lang)
+        titleCol.addView(formatTv)
         topBar.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        torchBtn = TextView(this).apply {
-            text = I18n.pick(lang, "Flash", "ফ্ল্যাশ")
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(UiColors.NAVY)
-            typeface = AppFonts.display
-            paint.isFakeBoldText = true
-            setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.GOLD, 0, 0, 8))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(8) }
-            setPadding(dp(14), 0, dp(14), 0)
-            isClickable = true
+        macroBtn = UiKit.safeButton(this, "Macro", UiColors.NAVY_SURFACE, UiColors.WHITE, UiColors.BORDER_STRONG, minHeightDp = 48, sizeSp = 11.5f, radiusDp = 12) {
+            toggleMacro()
+        }.apply {
             visibility = View.GONE
-            setOnClickListener { toggleTorch() }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) }
+        }
+        topBar.addView(macroBtn)
+
+        torchBtn = UiKit.safeButton(this, I18n.pick(lang, "Flash", "ফ্ল্যাশ"), UiColors.GOLD, UiColors.NAVY, minHeightDp = 48, sizeSp = 11.5f, radiusDp = 12) {
+            toggleTorch()
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) }
         }
         topBar.addView(torchBtn)
+
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
-        // Bottom Bar (Live status + Manual SKU fallback)
+        // Bottom Bar (Zoom pill + Status + Manual SKU fallback)
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#E60B1F3A"))
-            setPadding(dp(14), dp(12), dp(14), dp(14))
+            setBackgroundColor(Color.parseColor("#CC071529"))
+            setPadding(dp(14), dp(10), dp(14), dp(14))
         }
+
+        // Hardware Zoom Bar (helps focus on tiny barcodes from a comfortable distance)
+        zoomRow = UiKit.hBox(this, Gravity.CENTER).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        zoomRow.addView(UiKit.safeButton(this, "−", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 40, sizeSp = 16f, radiusDp = 20) {
+            adjustZoom(-maxOf(1, maxZoom / 6))
+        })
+        zoomLabelTv = UiKit.text(this, "1.0x", 12f, UiColors.GOLD, bold = true, mono = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
+        }
+        zoomRow.addView(zoomLabelTv)
+        zoomRow.addView(UiKit.safeButton(this, "+", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 40, sizeSp = 16f, radiusDp = 20) {
+            adjustZoom(maxOf(1, maxZoom / 6))
+        })
+        zoomRow.addHSpace(this, 8)
+        zoomRow.addView(UiKit.safeButton(this, "1x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 40, sizeSp = 11f, radiusDp = 16) {
+            setZoomLevel(0)
+        })
+        zoomRow.addHSpace(this, 6)
+        zoomRow.addView(UiKit.safeButton(this, "2x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 40, sizeSp = 11f, radiusDp = 16) {
+            setZoomLevel((maxZoom * 0.45f).toInt())
+        })
+        bottomBar.addView(zoomRow)
+
         statusTv = UiKit.text(
             this,
-            I18n.pick(lang, "Align barcode inside the box · Tap screen to focus", "বক্সের ভেতরে বারকোড রাখুন · ফোকাস করতে ট্যাপ করুন"),
-            12f, UiColors.GOLD, lang = lang
+            I18n.pick(lang, "Show barcode anywhere on screen · Tap to focus", "স্ক্রিনের যেকোনো জায়গায় বারকোড ধরুন · ফোকাসে ট্যাপ করুন"),
+            12f, UiColors.WHITE, lang = lang
         ).apply { gravity = Gravity.CENTER }
         bottomBar.addView(statusTv)
         bottomBar.addSpace(this, 8)
 
         val manualRow = UiKit.hBox(this)
-        val manualEt = UiKit.input(this, I18n.pick(lang, "Or enter SKU (AT-XXXXXX)...", "বা SKU লিখুন..."), mono = true).apply {
-            setBackgroundColor(UiColors.WHITE)
-            setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.WHITE, UiColors.GOLD, 1, 8))
+        val manualEt = UiKit.input(this, I18n.pick(lang, "Or enter SKU (AT-XXXXXX)...", "বা হাতে SKU লিখুন..."), mono = true).apply {
+            setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.WHITE, UiColors.GOLD, 1, 12))
         }
         manualRow.addView(manualEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
         manualRow.addView(UiKit.goldBtn(this, I18n.pick(lang, "Use", "ব্যবহার")) {
             val code = manualEt.text.toString().trim()
-            if (code.isNotEmpty()) {
-                returnResult(code)
-            } else {
-                UiKit.toast(this, I18n.pick(lang, "Enter a SKU or barcode first.", "আগে SKU বা বারকোড লিখুন।"))
-            }
+            if (code.isNotEmpty()) returnResult(code, "MANUAL")
+            else UiKit.toast(this, I18n.pick(lang, "Enter a SKU or barcode first.", "আগে SKU বা বারকোড লিখুন।"))
         })
         bottomBar.addView(manualRow)
         root.addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-        // Handle edge-to-edge insets safely on Android 5.0+ while preserving Android 4.1.2 compatibility
         if (Build.VERSION.SDK_INT >= 20) {
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val top = getTopInset(insets)
                 val bottom = getBottomInset(insets)
                 topBar.setPadding(dp(10), top + dp(10), dp(10), dp(10))
-                bottomBar.setPadding(dp(14), dp(12), dp(14), bottom + dp(14))
+                bottomBar.setPadding(dp(14), dp(10), dp(14), bottom + dp(14))
                 insets
             }
         }
-
         setContentView(root)
     }
 
-    private fun getTopInset(insets: WindowInsets): Int {
-        return if (Build.VERSION.SDK_INT >= 30) {
+    private fun getTopInset(insets: WindowInsets): Int =
+        if (Build.VERSION.SDK_INT >= 30) {
             insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-        } else {
-            insets.systemWindowInsetTop
-        }
-    }
+        } else insets.systemWindowInsetTop
 
-    private fun getBottomInset(insets: WindowInsets): Int {
-        return if (Build.VERSION.SDK_INT >= 30) {
+    private fun getBottomInset(insets: WindowInsets): Int =
+        if (Build.VERSION.SDK_INT >= 30) {
             insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-        } else {
-            insets.systemWindowInsetBottom
-        }
-    }
+        } else insets.systemWindowInsetBottom
 
     override fun onResume() {
         super.onResume()
@@ -256,7 +320,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
 
     override fun onPause() {
         super.onPause()
-        mainHandler.removeCallbacks(autoFocusRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         releaseCamera()
     }
 
@@ -265,13 +329,10 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         decodeExecutor.shutdownNow()
     }
 
-    private fun hasCameraPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= 23) {
+    private fun hasCameraPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= 23) {
             checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-    }
+        } else true
 
     private fun requestCameraPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 23 && !hasCameraPermission()) {
@@ -297,9 +358,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
-        if (hasCameraPermission()) {
-            openCamera()
-        }
+        if (hasCameraPermission()) openCamera()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -322,8 +381,8 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private fun openCamera() {
         if (camera != null || !surfaceReady || finishedWithResult) return
         try {
-            val camId = findBackCameraId()
-            val cam = if (camId >= 0) Camera.open(camId) else Camera.open()
+            cameraId = findBackCameraId()
+            val cam = if (cameraId >= 0) Camera.open(cameraId) else Camera.open()
             camera = cam
 
             val params = cam.parameters
@@ -332,10 +391,19 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
                 params.setPreviewSize(bestSize.width, bestSize.height)
                 previewWidth = bestSize.width
                 previewHeight = bestSize.height
+            } else {
+                previewWidth = params.previewSize.width
+                previewHeight = params.previewSize.height
             }
 
-            // Pick best focus mode supported on this device (including older Android 4.1.2 phones)
+            // Detect capabilities cleanly
             val focusModes = params.supportedFocusModes ?: emptyList()
+            continuousSupported = focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ||
+                focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)
+            hasMacro = focusModes.contains(Camera.Parameters.FOCUS_MODE_MACRO)
+            focusSupportedAreas = params.maxNumFocusAreas
+            meteringSupportedAreas = params.maxNumMeteringAreas
+
             when {
                 focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
                     params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
@@ -343,43 +411,238 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
                     params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
                 focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO) ->
                     params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
+                hasMacro ->
+                    params.focusMode = Camera.Parameters.FOCUS_MODE_MACRO
             }
 
-            // Detect flash/torch availability
+            // Enable auto scene mode / anti-banding if supported for cleaner barcode edges under shop LEDs
+            try {
+                if (params.supportedAntibanding?.contains(Camera.Parameters.ANTIBANDING_AUTO) == true) {
+                    params.antibanding = Camera.Parameters.ANTIBANDING_AUTO
+                }
+            } catch (_: Exception) {
+            }
+
             val flashModes = params.supportedFlashModes ?: emptyList()
             hasTorch = flashModes.contains(Camera.Parameters.FLASH_MODE_TORCH)
             torchBtn.visibility = if (hasTorch) View.VISIBLE else View.GONE
+            macroBtn.visibility = if (hasMacro) View.VISIBLE else View.GONE
+
+            // Zoom setup
+            if (params.isZoomSupported && params.maxZoom > 0) {
+                maxZoom = params.maxZoom
+                currentZoom = 0
+                zoomRow.visibility = View.VISIBLE
+                updateZoomLabel(params)
+            } else {
+                zoomRow.visibility = View.GONE
+            }
 
             try {
                 cam.parameters = params
             } catch (_: Exception) {
-                // Some legacy Jelly Bean ROMs reject combined params; fall back to defaults safely
-                val fallback = cam.parameters
-                previewWidth = fallback.previewSize.width
-                previewHeight = fallback.previewSize.height
+                // Safe fallback if a legacy Android 4.1.2 driver rejects combined parameters
+                val safeParams = cam.parameters
+                previewWidth = safeParams.previewSize.width
+                previewHeight = safeParams.previewSize.height
             }
 
-            cam.setDisplayOrientation(computeDisplayOrientation(if (camId >= 0) camId else 0))
+            displayOrientation = computeDisplayOrientation(if (cameraId >= 0) cameraId else 0)
+            cam.setDisplayOrientation(displayOrientation)
+            applyAspectFitSurface()
+
             cam.setPreviewDisplay(surfaceView.holder)
             cam.setPreviewCallback(this)
             cam.startPreview()
 
             permissionBox.visibility = View.GONE
-            statusTv.text = I18n.pick(lang, "Align barcode inside the box · Tap screen to focus", "বক্সের ভেতরে বারকোড রাখুন · ফোকাস করতে ট্যাপ করুন")
-            mainHandler.removeCallbacks(autoFocusRunnable)
-            mainHandler.postDelayed(autoFocusRunnable, 1200L)
-        } catch (e: Exception) {
+            updateFocusBadge()
+
+            // Only run gentle periodic refocus if device lacks continuous autofocus!
+            mainHandler.removeCallbacks(legacyFocusRunnable)
+            if (!continuousSupported) {
+                mainHandler.postDelayed(legacyFocusRunnable, 1200L)
+            }
+        } catch (_: Exception) {
             releaseCamera()
             permissionBox.visibility = View.VISIBLE
             statusTv.text = I18n.pick(lang, "Camera unavailable — enter SKU manually below", "ক্যামেরা পাওয়া যায়নি — নিচে SKU লিখুন")
         }
     }
 
+    /**
+     * Sizes the SurfaceView to preserve exact preview aspect ratio so 1D barcodes never stretch!
+     */
+    private fun applyAspectFitSurface() {
+        previewFrame.post {
+            val containerW = previewFrame.width
+            val containerH = previewFrame.height
+            if (containerW <= 0 || containerH <= 0 || previewWidth <= 0 || previewHeight <= 0) return@post
+            val rotated = (displayOrientation == 90 || displayOrientation == 270)
+            val srcW = if (rotated) previewHeight.toFloat() else previewWidth.toFloat()
+            val srcH = if (rotated) previewWidth.toFloat() else previewHeight.toFloat()
+            val scale = maxOf(containerW / srcW, containerH / srcH)
+            val targetW = (srcW * scale).toInt()
+            val targetH = (srcH * scale).toInt()
+            surfaceView.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        }
+    }
+
+    private fun updateFocusBadge() {
+        formatTv.text = when {
+            macroActive -> I18n.pick(lang, "Full Frame · Macro Close-Up", "ফুল ফ্রেম · ম্যাক্রো ফোকাস")
+            continuousSupported -> I18n.pick(lang, "Full Frame · Continuous Focus", "ফুল ফ্রেম · কন্টিনিউয়াস ফোকাস")
+            else -> I18n.pick(lang, "Full Frame · Tap to Focus", "ফুল ফ্রেম · ট্যাপ করে ফোকাস")
+        }
+    }
+
+    private fun startSafeAutoFocus(normX: Float?, normY: Float?, showIndicator: Boolean) {
+        val cam = camera ?: return
+        if (isFocusing || finishedWithResult) return
+        isFocusing = true
+        mainHandler.removeCallbacks(revertContinuousRunnable)
+
+        try {
+            cam.cancelAutoFocus()
+            val params = cam.parameters
+            val focusModes = params.supportedFocusModes ?: emptyList()
+
+            // Switch temporarily to AUTO (or keep MACRO) for explicit tap-to-focus
+            if (macroActive && hasMacro) {
+                params.focusMode = Camera.Parameters.FOCUS_MODE_MACRO
+            } else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                params.focusMode = Camera.Parameters.FOCUS_MODE_AUTO
+            }
+
+            if (normX != null && normY != null && (focusSupportedAreas > 0 || meteringSupportedAreas > 0)) {
+                val rect = mapTapToCameraRect(normX, normY)
+                if (focusSupportedAreas > 0) {
+                    params.focusAreas = listOf(Camera.Area(rect, 1000))
+                }
+                if (meteringSupportedAreas > 0) {
+                    params.meteringAreas = listOf(Camera.Area(rect, 900))
+                }
+            }
+            try {
+                cam.parameters = params
+            } catch (_: Exception) {
+            }
+
+            cam.autoFocus { success, _ ->
+                isFocusing = false
+                if (showIndicator) {
+                    overlayView.updateFocusLocked(success)
+                }
+                if (!macroActive && continuousSupported) {
+                    mainHandler.postDelayed(revertContinuousRunnable, 3200L)
+                }
+            }
+        } catch (_: Exception) {
+            isFocusing = false
+        }
+    }
+
+    private fun restoreContinuousFocus() {
+        val cam = camera ?: return
+        try {
+            val params = cam.parameters
+            val focusModes = params.supportedFocusModes ?: emptyList()
+            when {
+                focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
+                    params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) ->
+                    params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+            }
+            if (focusSupportedAreas > 0) params.focusAreas = null
+            if (meteringSupportedAreas > 0) params.meteringAreas = null
+            cam.parameters = params
+            cam.cancelAutoFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun mapTapToCameraRect(nx: Float, ny: Float): Rect {
+        val clampedX = nx.coerceIn(0f, 1f)
+        val clampedY = ny.coerceIn(0f, 1f)
+        // Rotate normalized screen coordinates into camera sensor [-1000..1000] space
+        val (sx, sy) = when (displayOrientation) {
+            90 -> clampedY to (1f - clampedX)
+            180 -> (1f - clampedX) to (1f - clampedY)
+            270 -> (1f - clampedY) to clampedX
+            else -> clampedX to clampedY
+        }
+        val cx = (sx * 2000f - 1000f).toInt()
+        val cy = (sy * 2000f - 1000f).toInt()
+        val half = 180
+        return Rect(
+            (cx - half).coerceIn(-1000, 1000),
+            (cy - half).coerceIn(-1000, 1000),
+            (cx + half).coerceIn(-1000, 1000),
+            (cy + half).coerceIn(-1000, 1000)
+        )
+    }
+
+    private fun toggleMacro() {
+        if (!hasMacro) return
+        macroActive = !macroActive
+        macroBtn.setCompatBackground(roundedBg(this, if (macroActive) UiColors.EMERALD else UiColors.NAVY_SURFACE, 0, 0, 12))
+        macroBtn.setTextColor(UiColors.WHITE)
+        updateFocusBadge()
+        if (macroActive) {
+            startSafeAutoFocus(0.5f, 0.5f, showIndicator = true)
+        } else {
+            restoreContinuousFocus()
+        }
+    }
+
+    private fun adjustZoom(delta: Int) {
+        setZoomLevel((currentZoom + delta).coerceIn(0, maxZoom))
+    }
+
+    private fun setZoomLevel(level: Int) {
+        val cam = camera ?: return
+        if (maxZoom <= 0) return
+        try {
+            val clamped = level.coerceIn(0, maxZoom)
+            val params = cam.parameters
+            params.zoom = clamped
+            cam.parameters = params
+            currentZoom = clamped
+            updateZoomLabel(params)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateZoomLabel(params: Camera.Parameters) {
+        val ratios = params.zoomRatios
+        val mult = if (!ratios.isNullOrEmpty() && currentZoom < ratios.size) {
+            ratios[currentZoom] / 100f
+        } else 1f
+        zoomLabelTv.text = String.format(java.util.Locale.US, "%.1fx", mult)
+    }
+
+    private fun toggleTorch() {
+        val cam = camera ?: return
+        if (!hasTorch) return
+        try {
+            val params = cam.parameters
+            torchOn = !torchOn
+            params.flashMode = if (torchOn) Camera.Parameters.FLASH_MODE_TORCH else Camera.Parameters.FLASH_MODE_OFF
+            cam.parameters = params
+            torchBtn.text = if (torchOn) I18n.pick(lang, "On", "চালু") else I18n.pick(lang, "Flash", "ফ্ল্যাশ")
+            torchBtn.setCompatBackground(roundedBg(this, if (torchOn) UiColors.EMERALD else UiColors.GOLD, 0, 0, 12))
+            torchBtn.setTextColor(if (torchOn) UiColors.WHITE else UiColors.NAVY)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun releaseCamera() {
         val cam = camera ?: return
         camera = null
+        isFocusing = false
         try {
             cam.setPreviewCallback(null)
+            cam.cancelAutoFocus()
             cam.stopPreview()
         } catch (_: Exception) {
         }
@@ -405,8 +668,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         var best: Camera.Size? = null
         var bestScore = Int.MAX_VALUE
         for (s in sizes) {
-            // Keep preview between 480p and 1280p for crisp bar resolution + low RAM on Android 4.1.2
-            if (s.width < 480 || s.height < 320 || s.width > 1600) continue
+            if (s.width < 640 || s.height < 480 || s.width > 1920) continue
             val score = abs(s.width - targetW) + abs(s.height - targetH)
             if (score < bestScore) {
                 bestScore = score
@@ -416,15 +678,13 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         return best ?: sizes.firstOrNull()
     }
 
-    private fun computeDisplayOrientation(cameraId: Int): Int {
+    private fun computeDisplayOrientation(camId: Int): Int {
         val info = Camera.CameraInfo()
-        Camera.getCameraInfo(cameraId, info)
+        Camera.getCameraInfo(camId, info)
         val rotation = if (Build.VERSION.SDK_INT >= 17) {
             (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
                 ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-        } else {
-            Surface.ROTATION_0
-        }
+        } else Surface.ROTATION_0
         val degrees = when (rotation) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
@@ -438,43 +698,12 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         }
     }
 
-    private fun triggerAutoFocus() {
-        val cam = camera ?: return
-        try {
-            val mode = cam.parameters.focusMode
-            if (mode == Camera.Parameters.FOCUS_MODE_AUTO ||
-                mode == Camera.Parameters.FOCUS_MODE_MACRO ||
-                mode == Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE ||
-                mode == Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
-            ) {
-                cam.autoFocus { _, _ -> }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun toggleTorch() {
-        val cam = camera ?: return
-        if (!hasTorch) return
-        try {
-            val params = cam.parameters
-            torchOn = !torchOn
-            params.flashMode = if (torchOn) Camera.Parameters.FLASH_MODE_TORCH else Camera.Parameters.FLASH_MODE_OFF
-            cam.parameters = params
-            torchBtn.text = if (torchOn) I18n.pick(lang, "On", "চালু") else I18n.pick(lang, "Flash", "ফ্ল্যাশ")
-            torchBtn.setCompatBackground(roundedBg(this, if (torchOn) UiColors.EMERALD else UiColors.GOLD, 0, 0, 8))
-            torchBtn.setTextColor(if (torchOn) UiColors.WHITE else UiColors.NAVY)
-        } catch (_: Exception) {
-        }
-    }
-
     override fun onPreviewFrame(data: ByteArray?, cam: Camera?) {
         if (data == null || finishedWithResult || decoding) return
         val w = previewWidth
         val h = previewHeight
         if (w <= 0 || h <= 0 || data.size < w * h) return
 
-        // Copy only the luminance (Y) plane quickly to avoid holding the camera buffer
         decoding = true
         val ySize = w * h
         val yCopy = ByteArray(ySize)
@@ -482,9 +711,9 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
 
         decodeExecutor.execute {
             try {
-                val decoded = BarcodeDecoder.decodeNv21(yCopy, w, h)
-                if (!decoded.isNullOrBlank()) {
-                    mainHandler.post { onBarcodeCandidate(decoded) }
+                val hit = BarcodeDecoder.decodeNv21(yCopy, w, h)
+                if (hit != null) {
+                    mainHandler.post { onBarcodeHit(hit) }
                 }
             } catch (_: Exception) {
             } finally {
@@ -493,64 +722,103 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         }
     }
 
-    private fun onBarcodeCandidate(code: String) {
+    private fun onBarcodeHit(hit: BarcodeDecoder.ScanResult) {
         if (finishedWithResult) return
-        // Require 2 matching hits to eliminate stray misreads on busy shelves
-        if (code == lastCandidate) {
+        // Instant lock-on if verified across >=2 scanlines in the same frame, or 2 consecutive frames
+        if (hit.hits >= 2) {
+            finishSuccess(hit.code, hit.format)
+            return
+        }
+        if (hit.code == lastCandidate) {
             candidateHits++
         } else {
-            lastCandidate = code
+            lastCandidate = hit.code
             candidateHits = 1
-            statusTv.text = I18n.pick(lang, "Reading: $code...", "পড়া হচ্ছে: $code...")
+            statusTv.text = I18n.pick(lang, "Checking: ${hit.code} (${hit.format})...", "যাচাই হচ্ছে: ${hit.code}...")
         }
         if (candidateHits >= 2) {
-            try {
-                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-                mainHandler.postDelayed({ tg.release() }, 250L)
-            } catch (_: Exception) {
-            }
-            returnResult(code)
+            finishSuccess(hit.code, hit.format)
         }
     }
 
-    private fun returnResult(code: String) {
+    private fun finishSuccess(code: String, format: String) {
+        if (finishedWithResult) return
+        overlayView.flashSuccess()
+        statusTv.text = "✓ $code ($format)"
+        statusTv.setTextColor(Color.parseColor("#6EE7B7"))
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+            mainHandler.postDelayed({ tg.release() }, 240L)
+        } catch (_: Exception) {
+        }
+        mainHandler.postDelayed({ returnResult(code, format) }, 140L)
+    }
+
+    private fun returnResult(code: String, format: String) {
         if (finishedWithResult) return
         finishedWithResult = true
-        mainHandler.removeCallbacks(autoFocusRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         releaseCamera()
-        val data = Intent().putExtra(EXTRA_SCANNED_CODE, code.trim())
+        val data = Intent().putExtra(EXTRA_SCANNED_CODE, code.trim()).putExtra("extra_format", format)
         setResult(RESULT_OK, data)
         finish()
     }
 
     /**
-     * Lightweight Canvas viewfinder mask with Navy dim, Gold corner brackets, and animated scan line.
+     * Subtle full-frame corner brackets + animated tap-to-focus ring + green success flash.
+     * No restrictive dark tunnel box, signaling the user can scan ANYWHERE on screen!
      */
-    private class ScannerOverlayView(context: Context) : View(context) {
-        private val dimPaint = Paint().apply {
-            color = Color.parseColor("#88000000")
-            style = Paint.Style.FILL
-        }
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#66FFFFFF")
-            style = Paint.Style.STROKE
-            strokeWidth = context.dp(1).toFloat()
-        }
+    private class FullFrameScannerOverlay(context: Context) : View(context) {
         private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = UiColors.GOLD
             style = Paint.Style.STROKE
-            strokeWidth = context.dp(4).toFloat()
+            strokeWidth = context.dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND
         }
-        private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFEAB308")
+        private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiColors.GOLD
             style = Paint.Style.STROKE
             strokeWidth = context.dp(2).toFloat()
         }
-        private val frame = RectF()
-        private var laserProgress = 0f
-        private var laserDir = 1f
+        private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#55EAB308")
+            style = Paint.Style.STROKE
+            strokeWidth = context.dp(2).toFloat()
+        }
+        private val successPaint = Paint().apply {
+            color = Color.parseColor("#4410B981")
+            style = Paint.Style.FILL
+        }
+
+        private var focusX = -1f
+        private var focusY = -1f
+        private var focusUntilMs = 0L
+        private var focusLocked = false
+        private var successFlashUntilMs = 0L
+        private var sweep = 0.2f
+        private var sweepDir = 1f
+
+        fun showFocusPoint(x: Float, y: Float, locked: Boolean) {
+            focusX = x
+            focusY = y
+            focusLocked = locked
+            focusUntilMs = System.currentTimeMillis() + 1800L
+            invalidate()
+        }
+
+        fun updateFocusLocked(success: Boolean) {
+            focusLocked = success
+            focusPaint.color = if (success) UiColors.EMERALD else UiColors.ORANGE
+            focusUntilMs = System.currentTimeMillis() + 900L
+            invalidate()
+        }
+
+        fun flashSuccess() {
+            successFlashUntilMs = System.currentTimeMillis() + 260L
+            cornerPaint.color = UiColors.EMERALD
+            invalidate()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -558,47 +826,46 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            val boxW = (w * 0.78f).coerceAtMost(context.dp(340).toFloat())
-            val boxH = (boxW * 0.56f).coerceAtMost(h * 0.42f)
-            val left = (w - boxW) / 2f
-            val top = (h - boxH) / 2f
-            val right = left + boxW
-            val bottom = top + boxH
-            frame.set(left, top, right, bottom)
-
-            // Outer dim mask
-            canvas.drawRect(0f, 0f, w, top, dimPaint)
-            canvas.drawRect(0f, bottom, w, h, dimPaint)
-            canvas.drawRect(0f, top, left, bottom, dimPaint)
-            canvas.drawRect(right, top, w, bottom, dimPaint)
-
-            // Thin reticle outline
-            canvas.drawRect(frame, borderPaint)
-
-            // Crisp gold corners
-            val len = context.dp(26).toFloat()
-            canvas.drawLine(left, top, left + len, top, cornerPaint)
-            canvas.drawLine(left, top, left, top + len, cornerPaint)
-            canvas.drawLine(right - len, top, right, top, cornerPaint)
-            canvas.drawLine(right, top, right, top + len, cornerPaint)
-            canvas.drawLine(left, bottom - len, left, bottom, cornerPaint)
-            canvas.drawLine(left, bottom, left + len, bottom, cornerPaint)
-            canvas.drawLine(right, bottom - len, right, bottom, cornerPaint)
-            canvas.drawLine(right - len, bottom, right, bottom, cornerPaint)
-
-            // Animated horizontal scan laser line
-            val ly = top + context.dp(10) + (boxH - context.dp(20)) * laserProgress
-            canvas.drawLine(left + context.dp(12), ly, right - context.dp(12), ly, laserPaint)
-
-            laserProgress += 0.025f * laserDir
-            if (laserProgress >= 1f) {
-                laserProgress = 1f
-                laserDir = -1f
-            } else if (laserProgress <= 0f) {
-                laserProgress = 0f
-                laserDir = 1f
+            val now = System.currentTimeMillis()
+            if (now < successFlashUntilMs) {
+                canvas.drawRect(0f, 0f, w, h, successPaint)
             }
-            postInvalidateDelayed(32L)
+
+            // Full-frame corner brackets (wide open area so user scans anywhere)
+            val padX = context.dp(22).toFloat()
+            val padTop = context.dp(96).toFloat()
+            val padBot = context.dp(146).toFloat()
+            val len = context.dp(28).toFloat()
+            val right = w - padX
+            val bottom = h - padBot
+
+            if (bottom > padTop + len * 2) {
+                canvas.drawLine(padX, padTop, padX + len, padTop, cornerPaint)
+                canvas.drawLine(padX, padTop, padX, padTop + len, cornerPaint)
+                canvas.drawLine(right - len, padTop, right, padTop, cornerPaint)
+                canvas.drawLine(right, padTop, right, padTop + len, cornerPaint)
+                canvas.drawLine(padX, bottom - len, padX, bottom, cornerPaint)
+                canvas.drawLine(padX, bottom, padX + len, bottom, cornerPaint)
+                canvas.drawLine(right, bottom - len, right, bottom, cornerPaint)
+                canvas.drawLine(right - len, bottom, right, bottom, cornerPaint)
+
+                // Subtle gentle full-frame sweep indicator
+                val sy = padTop + (bottom - padTop) * sweep
+                canvas.drawLine(padX + context.dp(18), sy, right - context.dp(18), sy, sweepPaint)
+                sweep += 0.012f * sweepDir
+                if (sweep >= 0.94f) { sweep = 0.94f; sweepDir = -1f }
+                else if (sweep <= 0.06f) { sweep = 0.06f; sweepDir = 1f }
+            }
+
+            // Tap-to-focus ring
+            if (focusX >= 0f && now < focusUntilMs) {
+                focusPaint.color = if (focusLocked) UiColors.EMERALD else UiColors.GOLD
+                val r = context.dp(28).toFloat()
+                canvas.drawCircle(focusX, focusY, r, focusPaint)
+                canvas.drawCircle(focusX, focusY, context.dp(4).toFloat(), focusPaint)
+            }
+
+            postInvalidateDelayed(36L)
         }
     }
 }
