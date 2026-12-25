@@ -22,6 +22,7 @@ import com.asfi.telecom.admin.model.SaleProfitLogItem
 import com.asfi.telecom.admin.model.Transaction
 import com.asfi.telecom.admin.util.BarcodeCipher
 import com.asfi.telecom.admin.util.I18n
+import com.asfi.telecom.admin.util.ProductImageLoader
 
 class SalesPosScreen(
     private val context: Context,
@@ -308,11 +309,11 @@ class SalesPosScreen(
             }
             val row = UiKit.hBox(context)
             val img = ImageView(context).apply {
-                setImageResource(StarterCatalog.resolveDrawableRes(p.imageUrl))
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setCompatBackground(roundedBg(context, UiColors.MUTED_BG, UiColors.BORDER, 1, 10))
                 layoutParams = LinearLayout.LayoutParams(context.dp(50), context.dp(50)).apply { rightMargin = context.dp(10) }
             }
+            ProductImageLoader.loadInto(img, p.imageUrl, 140)
             row.addView(img)
             val info = UiKit.vBox(context)
             info.addView(UiKit.text(context, if (lang == "bn") p.nameBn else p.nameEn, 13f, UiColors.TEXT_PRIMARY, bold = true, lang = lang, maxLines = 1))

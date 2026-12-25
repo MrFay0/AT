@@ -56,11 +56,13 @@ class MainActivity : Activity() {
         private const val REQ_SCAN_RESTOCK = 9103
         private const val REQ_SCAN_INVENTORY = 9104
         private const val REQ_FIRST_RUN_PERMS = 9201
+        private const val REQ_PICK_IMAGE = 9301
     }
 
     private lateinit var app: AsfiAdminApp
     private var activeTab = "overview"
     private var chainUnknownAppsAfterPerm = false
+    private var imagePickCallback: ((Uri?) -> Unit)? = null
 
     private lateinit var outerFrame: FrameLayout
     private lateinit var appShell: LinearLayout
@@ -114,6 +116,13 @@ class MainActivity : Activity() {
             onSellProduct = { product ->
                 activeTab = "sales"
                 salesScreen.addExternalProduct(product)
+            },
+            onPickImage = ::launchImagePicker,
+            onPrintA4ForProduct = { product ->
+                val defaultCopies = maxOf(1, minOf(6, product.stock.coerceAtLeast(1)))
+                restockScreen.queueAndOpenSheet(listOf(product to defaultCopies))
+                activeTab = "restock"
+                renderAll()
             }
         )
         salesScreen = SalesPosScreen(this, app.db, app.prefs, refresh) {
@@ -127,10 +136,12 @@ class MainActivity : Activity() {
         expensesScreen = ExpensesScreen(this, app.db, app.prefs, refresh)
         flexiloadScreen = FlexiloadScreen(this, app.db, app.prefs, refresh)
         closingScreen = CashClosingScreen(this, app.db, app.prefs, refresh)
-        catalogScreen = CatalogOrdersScreen(this, app.db, app.prefs, refresh)
-        restockScreen = RestockBarcodesScreen(this, app.db, app.prefs, refresh) {
-            launchScanner(REQ_SCAN_RESTOCK, I18n.pick(app.prefs.lang, "Scan for Restock", "রিস্টকের জন্য স্ক্যান"))
-        }
+        catalogScreen = CatalogOrdersScreen(this, app.db, app.prefs, refresh, ::launchImagePicker)
+        restockScreen = RestockBarcodesScreen(
+            this, app.db, app.prefs, refresh,
+            onOpenScanner = { launchScanner(REQ_SCAN_RESTOCK, I18n.pick(app.prefs.lang, "Scan for Restock", "রিস্টকের জন্য স্ক্যান")) },
+            onPickImage = ::launchImagePicker
+        )
         offersScreen = OffersDealsScreen(this, app.db, app.prefs, refresh)
         staffScreen = StaffAccessScreen(this, app.db, app.prefs, refresh)
         settingsScreen = SettingsScreen(
@@ -664,8 +675,36 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun launchImagePicker(onPicked: (Uri?) -> Unit) {
+        imagePickCallback = onPicked
+        try {
+            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(
+                pickIntent,
+                I18n.pick(app.prefs.lang, "Choose Product Photo", "পণ্যের ছবি বাছুন")
+            )
+            startActivityForResult(chooser, REQ_PICK_IMAGE)
+        } catch (_: Exception) {
+            imagePickCallback = null
+            UiKit.toast(this, I18n.pick(app.prefs.lang, "No photo picker app found.", "ছবি বাছাইয়ের অ্যাপ পাওয়া যায়নি।"))
+            onPicked(null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_IMAGE) {
+            val cb = imagePickCallback
+            imagePickCallback = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            cb?.invoke(uri)
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         val code = data.getStringExtra(BarcodeScannerActivity.EXTRA_SCANNED_CODE)?.trim() ?: return
         if (code.isEmpty()) return

@@ -260,6 +260,12 @@ object AppUpdateChecker {
                     }
                 }
                 onProgress(downloaded, if (total > 0) total else downloaded)
+                if (downloaded <= 0L) {
+                    throw IllegalStateException("Downloaded APK file is empty")
+                }
+                if (total > 0L && downloaded != total) {
+                    throw IllegalStateException("Incomplete download (${formatSizeMb(downloaded)} of ${formatSizeMb(total)})")
+                }
 
                 if (outFile.exists()) outFile.delete()
                 if (!tmpFile.renameTo(outFile)) {

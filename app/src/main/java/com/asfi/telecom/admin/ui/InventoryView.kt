@@ -4,6 +4,9 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -26,13 +29,16 @@ import com.asfi.telecom.admin.model.RestockBatch
 import com.asfi.telecom.admin.model.RestockBatchItem
 import com.asfi.telecom.admin.util.BarcodeCipher
 import com.asfi.telecom.admin.util.I18n
+import com.asfi.telecom.admin.util.ProductImageLoader
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 /**
  * Dedicated modern Storage / Stock / Inventory Management System.
  * Simple to read at a glance, with category filtering, sorting, stock health bars,
- * quick +/- adjustment, barcode sticker popup, CSV export, and camera scan support.
+ * synced product photos, details/descriptions, quick +/- adjustment, barcode sticker popup,
+ * A4 PDF handoff, CSV export, and camera scan support.
  */
 class InventoryScreen(
     private val context: Context,
@@ -40,7 +46,9 @@ class InventoryScreen(
     private val prefs: SessionPrefs,
     private val onDataChanged: () -> Unit,
     private val onOpenScanner: () -> Unit = {},
-    private val onSellProduct: (Product) -> Unit = {}
+    private val onSellProduct: (Product) -> Unit = {},
+    private val onPickImage: (((Uri?) -> Unit) -> Unit)? = null,
+    private val onPrintA4ForProduct: ((Product) -> Unit)? = null
 ) {
     private var selectedCategory = "all"
     private var stockFilter = "all" // all | in | low | out
@@ -341,19 +349,23 @@ class InventoryScreen(
         val cipher = BarcodeCipher.getEffectivePriceCode(p)
         val card = UiKit.card(context, 12, UiColors.WHITE, if (p.stock <= 0) UiColors.RED_SOFT else UiColors.BORDER, 16, 10)
 
-        // Top info row
-        val top = UiKit.hBox(context, Gravity.TOP)
+        // Top info row (tap to open full Product Details popup)
+        val top = UiKit.hBox(context, Gravity.TOP).apply {
+            isClickable = true
+            setOnClickListener { showProductDetailsDialog(p, unitCost, lang) }
+        }
         val thumb = ImageView(context).apply {
-            setImageResource(StarterCatalog.resolveDrawableRes(p.imageUrl))
             scaleType = ImageView.ScaleType.CENTER_CROP
             setCompatBackground(roundedBg(context, UiColors.MUTED_BG, UiColors.BORDER, 1, 10))
-            layoutParams = LinearLayout.LayoutParams(context.dp(56), context.dp(56)).apply { rightMargin = context.dp(10) }
+            layoutParams = LinearLayout.LayoutParams(context.dp(58), context.dp(58)).apply { rightMargin = context.dp(10) }
+            contentDescription = p.nameEn
         }
+        ProductImageLoader.loadInto(thumb, p.imageUrl, 160)
         top.addView(thumb)
 
         val info = UiKit.vBox(context)
         info.addView(
-            UiKit.text(context, if (lang == "bn") p.nameBn else p.nameEn, 13.5f, UiColors.TEXT_PRIMARY, bold = true, lang = lang, maxLines = 2)
+            UiKit.text(context, if (lang == "bn") p.nameBn.ifEmpty { p.nameEn } else p.nameEn, 13.5f, UiColors.TEXT_PRIMARY, bold = true, lang = lang, maxLines = 2)
         )
         info.addSpace(context, 3)
 
@@ -366,12 +378,24 @@ class InventoryScreen(
             meta.addView(UiKit.text(context, p.brand, 11f, UiColors.TEXT_MUTED, maxLines = 1))
         }
         info.addView(meta)
+        val activeDesc = (if (lang == "bn") p.descriptionBn.ifEmpty { p.descriptionEn } else p.descriptionEn.ifEmpty { p.descriptionBn }).trim()
+        if (activeDesc.isNotEmpty()) {
+            info.addSpace(context, 2)
+            info.addView(UiKit.text(context, activeDesc, 10.5f, UiColors.TEXT_SECONDARY, lang = lang, maxLines = 1))
+        }
         info.addSpace(context, 3)
         info.addView(UiKit.text(context, "$sku · [$cipher]", 10.5f, UiColors.TEXT_MUTED, mono = true))
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
 
         val priceCol = UiKit.vBox(context).apply { gravity = Gravity.END }
         priceCol.addView(UiKit.text(context, FormatUtil.formatBDT(p.price), 15f, UiColors.NAVY, bold = true, mono = true))
+        if (p.compareAtPrice > p.price && p.compareAtPrice > 0) {
+            priceCol.addView(
+                UiKit.text(context, "MRP ${FormatUtil.formatBDT(p.compareAtPrice)}", 10f, UiColors.TEXT_MUTED, mono = true).apply {
+                    paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                }
+            )
+        }
         if (prefs.isOwnerMode && !prefs.hideProfit && unitCost > 0) {
             val margin = p.price - unitCost
             priceCol.addSpace(context, 2)
@@ -485,10 +509,15 @@ class InventoryScreen(
         }
         box.addView(dRow1)
 
-        AlertDialog.Builder(context)
-            .setTitle(I18n.pick(lang, "Adjust Stock", "স্টক সমন্বয়"))
-            .setView(box)
-            .setPositiveButton(I18n.pick(lang, "Update", "আপডেট")) { _, _ ->
+        var dlgRef: android.app.Dialog? = null
+        dlgRef = UiKit.showThemedDialog(
+            context = context,
+            title = I18n.pick(lang, "Adjust Stock", "স্টক সমন্বয়"),
+            bodyView = box,
+            positiveLabel = I18n.pick(lang, "Update", "আপডেট"),
+            negativeLabel = I18n.pick(lang, "Cancel", "বাতিল"),
+            lang = lang,
+            onPositive = {
                 val next = FormatUtil.parseInt(qtyEt.text.toString()).coerceAtLeast(0)
                 val diff = next - p.stock
                 db.saveProduct(p.copy(stock = next, updatedAtIso = FormatUtil.nowIsoTimestamp()))
@@ -519,10 +548,141 @@ class InventoryScreen(
                     )
                 }
                 UiKit.toast(context, "${p.nameEn}: $next in stock")
+                dlgRef?.dismiss()
                 onDataChanged()
             }
-            .setNegativeButton(I18n.pick(lang, "Cancel", "বাতিল"), null)
-            .show()
+        )
+    }
+
+    private fun showProductDetailsDialog(p: Product, unitCost: Double, lang: String) {
+        val sku = BarcodeCipher.getEffectiveProductSku(p)
+        val cipher = BarcodeCipher.getEffectivePriceCode(p)
+        val box = UiKit.vBox(context, 4)
+
+        val heroImg = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setCompatBackground(roundedBg(context, UiColors.MUTED_BG, UiColors.BORDER, 1, 14))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(190))
+            contentDescription = p.nameEn
+        }
+        ProductImageLoader.loadInto(heroImg, p.imageUrl, 480)
+        box.addView(heroImg)
+        box.addSpace(context, 10)
+
+        box.addView(UiKit.text(context, p.nameEn, 16f, UiColors.NAVY, bold = true))
+        if (p.nameBn.isNotEmpty() && p.nameBn != p.nameEn) {
+            box.addView(UiKit.text(context, p.nameBn, 14f, UiColors.TEXT_SECONDARY, lang = "bn"))
+        }
+        box.addSpace(context, 6)
+
+        val tags = UiKit.hBox(context)
+        tags.addView(UiKit.badge(context, I18n.categoryLabel(p.category, lang), UiColors.NAVY_SOFT, UiColors.NAVY))
+        if (p.brand.isNotEmpty()) {
+            tags.addHSpace(context, 6)
+            tags.addView(UiKit.badge(context, p.brand, UiColors.GOLD_SOFT, UiColors.GOLD_FG))
+        }
+        box.addView(tags)
+        box.addSpace(context, 8)
+
+        val priceBox = UiKit.hBox(context).apply {
+            setCompatBackground(roundedBg(context, UiColors.MUTED_BG, UiColors.BORDER, 1, 12))
+            setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+        }
+        val pLeft = UiKit.vBox(context)
+        pLeft.addView(UiKit.text(context, FormatUtil.formatBDT(p.price), 20f, UiColors.NAVY, bold = true, mono = true))
+        if (p.compareAtPrice > p.price && p.compareAtPrice > 0) {
+            pLeft.addView(
+                UiKit.text(context, "MRP ${FormatUtil.formatBDT(p.compareAtPrice)}", 11.5f, UiColors.TEXT_MUTED, mono = true).apply {
+                    paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                }
+            )
+        }
+        priceBox.addView(pLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val pRight = UiKit.vBox(context).apply { gravity = Gravity.END }
+        pRight.addView(UiKit.text(context, "$sku · [$cipher]", 11f, UiColors.TEXT_SECONDARY, bold = true, mono = true))
+        pRight.addView(
+            UiKit.text(
+                context,
+                I18n.pick(lang, "${p.stock} in stock", "${p.stock} পিস স্টক"),
+                12f,
+                if (p.stock <= 0) UiColors.RED else if (p.stock <= 5) UiColors.ORANGE else UiColors.EMERALD,
+                bold = true, lang = lang
+            )
+        )
+        priceBox.addView(pRight)
+        box.addView(priceBox)
+
+        if (prefs.isOwnerMode && !prefs.hideProfit && unitCost > 0) {
+            val margin = p.price - unitCost
+            box.addSpace(context, 6)
+            box.addView(
+                UiKit.text(
+                    context,
+                    "${I18n.pick(lang, "Wholesale Cost", "ক্রয়মূল্য")}: ${FormatUtil.formatBDT(unitCost)}  ·  ${I18n.pick(lang, "Profit / unit", "লাভ / পিস")}: ${FormatUtil.formatBDT(margin)}",
+                    11.5f, if (margin >= 0) UiColors.EMERALD else UiColors.RED, bold = true, mono = true
+                )
+            )
+        }
+
+        if (p.descriptionEn.isNotBlank() || p.descriptionBn.isNotBlank()) {
+            box.addSpace(context, 10)
+            box.addView(UiKit.fieldLabel(context, I18n.pick(lang, "Product Details / Description", "পণ্যের বিবরণ"), lang))
+            if (p.descriptionEn.isNotBlank()) {
+                box.addView(UiKit.text(context, p.descriptionEn.trim(), 12.5f, UiColors.TEXT_PRIMARY))
+            }
+            if (p.descriptionBn.isNotBlank()) {
+                box.addSpace(context, 4)
+                box.addView(UiKit.text(context, p.descriptionBn.trim(), 12.5f, UiColors.TEXT_SECONDARY, lang = "bn"))
+            }
+        }
+
+        var dlgRef: android.app.Dialog? = null
+        box.addSpace(context, 12)
+        val act1 = UiKit.hBox(context)
+        act1.addView(
+            UiKit.goldBtn(context, I18n.pick(lang, "Sell", "বিক্রয়"), minHeightDp = 44) {
+                dlgRef?.dismiss()
+                onSellProduct(p)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) }
+        )
+        act1.addView(
+            UiKit.navyBtn(context, I18n.pick(lang, "Edit", "এডিট"), minHeightDp = 44) {
+                dlgRef?.dismiss()
+                showProductDialog(p, lang)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        box.addView(act1)
+        box.addSpace(context, 6)
+        val act2 = UiKit.hBox(context)
+        act2.addView(
+            UiKit.outlineBtn(context, I18n.pick(lang, "Label PNG", "লেবেল PNG"), minHeightDp = 44) {
+                dlgRef?.dismiss()
+                showBarcodeStickerDialog(p, lang)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (onPrintA4ForProduct != null) rightMargin = context.dp(6)
+            }
+        )
+        if (onPrintA4ForProduct != null) {
+            act2.addView(
+                UiKit.softBtn(context, I18n.pick(lang, "A4 PDF", "A4 PDF"), UiColors.NAVY_SOFT, UiColors.NAVY, minHeightDp = 44) {
+                    dlgRef?.dismiss()
+                    onPrintA4ForProduct.invoke(p)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        box.addView(act2)
+
+        dlgRef = UiKit.showThemedDialog(
+            context = context,
+            title = I18n.pick(lang, "Product Details", "পণ্যের বিবরণ"),
+            bodyView = ScrollView(context).apply { addView(box) },
+            negativeLabel = I18n.pick(lang, "Close", "বন্ধ"),
+            lang = lang
+        )
     }
 
     private fun showBarcodeStickerDialog(p: Product, lang: String) {
@@ -530,7 +690,7 @@ class InventoryScreen(
         val cipher = BarcodeCipher.getEffectivePriceCode(p)
         val bmp = BarcodeCipher.renderStickerBitmap(I18n.SHOP_NAME_EN, p.nameEn, sku, cipher)
 
-        val box = UiKit.vBox(context, 14)
+        val box = UiKit.vBox(context, 6)
         box.addView(ImageView(context).apply {
             setImageBitmap(bmp)
             adjustViewBounds = true
@@ -549,11 +709,20 @@ class InventoryScreen(
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         box.addView(bRow)
 
-        AlertDialog.Builder(context)
-            .setTitle(p.nameEn)
-            .setView(box)
-            .setPositiveButton(I18n.pick(lang, "Close", "বন্ধ"), null)
-            .show()
+        if (onPrintA4ForProduct != null) {
+            box.addSpace(context, 6)
+            box.addView(UiKit.navyBtn(context, I18n.pick(lang, "Add to A4 Barcode Sheet PDF", "A4 বারকোড শিটে যোগ করুন")) {
+                onPrintA4ForProduct.invoke(p)
+            })
+        }
+
+        UiKit.showThemedDialog(
+            context = context,
+            title = p.nameEn,
+            bodyView = box,
+            positiveLabel = I18n.pick(lang, "Close", "বন্ধ"),
+            lang = lang
+        )
     }
 
     private fun saveStickerPng(bmp: Bitmap, sku: String) {
@@ -570,13 +739,120 @@ class InventoryScreen(
         }
     }
 
+    private fun defaultImageKeyForCategory(cat: String): String = when (cat) {
+        "chargers" -> "key:fast_charger"
+        "headphones" -> "key:earphones"
+        "memory_cards" -> "key:memory_card"
+        "batteries" -> "key:battery"
+        "sim_cards" -> "key:sim_packs"
+        else -> "key:accessories"
+    }
+
     private fun showProductDialog(existing: Product?, lang: String, initialSku: String? = null) {
         val costs = db.getProductCostsMap()
-        val box = UiKit.vBox(context, 14)
+        val box = UiKit.vBox(context, 4)
+        var selectedImageUrl = existing?.imageUrl ?: ""
+        var selCat = existing?.category ?: "accessories"
+        var compressingImage = false
+        val mainHandler = Handler(Looper.getMainLooper())
+        val imgExec = Executors.newSingleThreadExecutor()
+
+        // Photo Picker section
+        val photoRow = UiKit.hBox(context).apply {
+            setCompatBackground(roundedBg(context, UiColors.MUTED_BG, UiColors.BORDER, 1, 12))
+            setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+        }
+        val previewIv = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setCompatBackground(roundedBg(context, UiColors.WHITE, UiColors.BORDER, 1, 10))
+            layoutParams = LinearLayout.LayoutParams(context.dp(68), context.dp(68)).apply { rightMargin = context.dp(12) }
+            contentDescription = I18n.pick(lang, "Product Photo", "পণ্যের ছবি")
+        }
+        ProductImageLoader.loadInto(previewIv, selectedImageUrl.ifEmpty { defaultImageKeyForCategory(selCat) }, 220)
+        photoRow.addView(previewIv)
+
+        val photoRight = UiKit.vBox(context)
+        val photoStatusTv = UiKit.text(
+            context,
+            when {
+                selectedImageUrl.startsWith("data:image/") -> I18n.pick(lang, "Custom photo ready to sync", "ছবি সিঙ্ক করার জন্য প্রস্তুত")
+                selectedImageUrl.startsWith("http") -> I18n.pick(lang, "Web photo synced", "ওয়েব ছবি যুক্ত আছে")
+                else -> I18n.pick(lang, "Add a photo (auto-compressed)", "ছবি যোগ করুন (অটো-কম্প্রেস)")
+            },
+            11f, UiColors.TEXT_SECONDARY, lang = lang, maxLines = 2
+        )
+        photoRight.addView(photoStatusTv)
+        photoRight.addSpace(context, 6)
+        val pBtnRow = UiKit.hBox(context)
+        val chooseBtn = UiKit.goldBtn(context, I18n.pick(lang, "Choose Photo", "ছবি বাছুন"), minHeightDp = 40) {
+            val picker = onPickImage
+            if (picker == null) {
+                UiKit.toast(context, I18n.pick(lang, "Photo picker unavailable.", "ছবি বাছাই চালু নেই।"))
+                return@goldBtn
+            }
+            picker { uri ->
+                if (uri == null) return@picker
+                compressingImage = true
+                photoStatusTv.text = I18n.pick(lang, "Compressing photo...", "ছবি ছোট করা হচ্ছে...")
+                imgExec.execute {
+                    val dataUrl = ProductImageLoader.compressUriToDataUrl(context, uri)
+                    mainHandler.post {
+                        compressingImage = false
+                        if (dataUrl != null) {
+                            selectedImageUrl = dataUrl
+                            ProductImageLoader.loadInto(previewIv, dataUrl, 220)
+                            val kb = (dataUrl.length * 3 / 4) / 1024
+                            photoStatusTv.text = I18n.pick(lang, "Photo ready (~${kb}KB · syncs to web)", "ছবি প্রস্তুত (~${kb}KB)")
+                        } else {
+                            photoStatusTv.text = I18n.pick(lang, "Could not read image. Try another.", "ছবি পড়া যায়নি। অন্য ছবি দিন।")
+                        }
+                    }
+                }
+            }
+        }
+        pBtnRow.addView(chooseBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(6) })
+        pBtnRow.addView(UiKit.outlineBtn(context, I18n.pick(lang, "Clear", "মুছুন"), minHeightDp = 40) {
+            selectedImageUrl = defaultImageKeyForCategory(selCat)
+            ProductImageLoader.loadInto(previewIv, selectedImageUrl, 220)
+            photoStatusTv.text = I18n.pick(lang, "Using default category icon", "ডিফল্ট আইকন ব্যবহৃত")
+        })
+        photoRight.addView(pBtnRow)
+        photoRow.addView(photoRight, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(photoRow)
+        box.addSpace(context, 6)
+
         val nameEnEt = UiKit.input(context, I18n.pick(lang, "Product Name (EN) *", "পণ্যের নাম (EN) *"), existing?.nameEn ?: "")
         val nameBnEt = UiKit.input(context, "পণ্যের নাম (BN)", existing?.nameBn ?: "")
         val brandEt = UiKit.input(context, I18n.pick(lang, "Brand (e.g. Anker, SanDisk)", "ব্র্যান্ড"), existing?.brand ?: "")
+        val descEnEt = UiKit.input(
+            context,
+            I18n.pick(lang, "Short description, specs, warranty...", "পণ্যের বিবরণ, স্পেস, ওয়ারেন্টি..."),
+            existing?.descriptionEn ?: ""
+        ).apply {
+            isSingleLine = false
+            minLines = 2
+            maxLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val descBnEt = UiKit.input(
+            context,
+            "পণ্যের বিস্তারিত বিবরণ (বাংলায়, ঐচ্ছিক)",
+            existing?.descriptionBn ?: ""
+        ).apply {
+            isSingleLine = false
+            minLines = 2
+            maxLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
         val priceEt = UiKit.input(context, "650", existing?.price?.toInt()?.toString() ?: "", InputType.TYPE_CLASS_NUMBER, mono = true)
+        val mrpEt = UiKit.input(
+            context,
+            "850 (optional)",
+            if (existing != null && existing.compareAtPrice > 0) existing.compareAtPrice.toInt().toString() else "",
+            InputType.TYPE_CLASS_NUMBER, mono = true
+        )
         val costEt = UiKit.input(context, "440", (if (existing != null) costs[existing.id] ?: 0.0 else 0.0).toInt().toString(), InputType.TYPE_CLASS_NUMBER, mono = true)
         val stockEt = UiKit.input(context, "10", existing?.stock?.toString() ?: "10", InputType.TYPE_CLASS_NUMBER, mono = true)
         val skuEt = UiKit.input(
@@ -597,7 +873,6 @@ class InventoryScreen(
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        var selCat = existing?.category ?: "accessories"
         box.addView(UiKit.fieldLabel(context, I18n.pick(lang, "Category", "ক্যাটাগরি"), lang))
         val catScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
         val catRow = UiKit.hBox(context)
@@ -605,6 +880,9 @@ class InventoryScreen(
         I18n.PRODUCT_CATEGORIES.forEachIndexed { idx, cat ->
             val tv = UiKit.chip(context, I18n.categoryLabel(cat, lang), selCat == cat) {
                 selCat = cat
+                if (selectedImageUrl.isEmpty() || selectedImageUrl.startsWith("key:")) {
+                    ProductImageLoader.loadInto(previewIv, defaultImageKeyForCategory(selCat), 220)
+                }
                 catViews.forEachIndexed { i, v ->
                     val a = I18n.PRODUCT_CATEGORIES[i] == selCat
                     v.setTextColor(if (a) UiColors.BTN_PRIMARY_FG else UiColors.TEXT_SECONDARY)
@@ -627,20 +905,37 @@ class InventoryScreen(
             addView(UiKit.fieldLabel(context, I18n.pick(lang, "Sell Price (৳) *", "বিক্রয়মূল্য (৳) *"), lang))
             addView(priceEt)
         }
+        val mCol = UiKit.vBox(context).apply {
+            addView(UiKit.fieldLabel(context, I18n.pick(lang, "Compare MRP (৳)", "আগের দাম (৳)"), lang))
+            addView(mrpEt)
+        }
+        pRow.addView(pCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) })
+        pRow.addView(mCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(pRow)
+
+        val sRow = UiKit.hBox(context)
         val sCol = UiKit.vBox(context).apply {
             addView(UiKit.fieldLabel(context, I18n.pick(lang, "Stock Qty", "স্টক পরিমাণ"), lang))
             addView(stockEt)
         }
-        pRow.addView(pCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = context.dp(8) })
-        pRow.addView(sCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        box.addView(pRow)
+        sRow.addView(sCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (prefs.isOwnerMode) rightMargin = context.dp(8)
+        })
+        if (prefs.isOwnerMode) {
+            val cCol = UiKit.vBox(context).apply {
+                addView(UiKit.fieldLabel(context, I18n.pick(lang, "Wholesale Cost (৳)", "ক্রয়মূল্য (৳)"), lang))
+                addView(costEt)
+            }
+            sRow.addView(cCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(sRow)
         box.addSpace(context, 6)
         box.addView(cipherPreview)
 
-        if (prefs.isOwnerMode) {
-            box.addView(UiKit.fieldLabel(context, I18n.pick(lang, "Wholesale Cost (Owner Only ৳)", "ক্রয়মূল্য (৳)"), lang))
-            box.addView(costEt)
-        }
+        box.addView(UiKit.fieldLabel(context, I18n.pick(lang, "Details / Description (EN)", "পণ্যের বিবরণ (EN)"), lang))
+        box.addView(descEnEt)
+        box.addView(UiKit.fieldLabel(context, I18n.pick(lang, "Details / Description (BN)", "পণ্যের বিবরণ (BN)"), lang))
+        box.addView(descBnEt)
 
         box.addView(UiKit.fieldLabel(context, "SKU / Barcode", lang))
         val skuRow = UiKit.hBox(context)
@@ -650,54 +945,60 @@ class InventoryScreen(
         })
         box.addView(skuRow)
 
-        val dlg = AlertDialog.Builder(context)
-            .setTitle(if (existing == null) I18n.pick(lang, "Add Product", "নতুন পণ্য") else I18n.pick(lang, "Edit Product", "পণ্য আপডেট"))
-            .setView(ScrollView(context).apply { addView(box) })
-            .setPositiveButton(I18n.pick(lang, "Save", "সেভ")) { _, _ ->
+        UiKit.showThemedDialog(
+            context = context,
+            title = if (existing == null) I18n.pick(lang, "Add Product", "নতুন পণ্য") else I18n.pick(lang, "Edit Product", "পণ্য আপডেট"),
+            bodyView = ScrollView(context).apply { addView(box) },
+            positiveLabel = I18n.pick(lang, "Save", "সেভ"),
+            negativeLabel = I18n.pick(lang, "Cancel", "বাতিল"),
+            neutralLabel = if (existing != null) I18n.pick(lang, "Delete", "মুছুন") else null,
+            lang = lang,
+            onPositive = {
+                if (compressingImage) {
+                    UiKit.toast(context, I18n.pick(lang, "Please wait for photo compression.", "ছবি প্রস্তুত হচ্ছে, একটু অপেক্ষা করুন।"))
+                    return@showThemedDialog
+                }
                 val nEn = FormatUtil.clampString(nameEnEt.text.toString(), 120)
                 if (nEn.isEmpty()) {
                     UiKit.toast(context, I18n.pick(lang, "Product name required.", "পণ্যের নাম দিন।"))
-                    return@setPositiveButton
+                    return@showThemedDialog
                 }
                 val nBn = FormatUtil.clampString(nameBnEt.text.toString(), 120).ifEmpty { nEn }
                 val price = FormatUtil.clampPositive(FormatUtil.parseDouble(priceEt.text.toString()))
+                val mrp = FormatUtil.clampPositive(FormatUtil.parseDouble(mrpEt.text.toString()))
                 val stock = FormatUtil.parseInt(stockEt.text.toString()).coerceAtLeast(0)
                 val id = existing?.id ?: FormatUtil.generateDocId("prod")
                 val sku = FormatUtil.clampString(skuEt.text.toString().uppercase(), 24).ifEmpty { BarcodeCipher.generateProductSku() }
                 val pCode = BarcodeCipher.encodePriceCode(price)
-                val imgKey = when (selCat) {
-                    "chargers" -> "key:fast_charger"
-                    "headphones" -> "key:earphones"
-                    "memory_cards" -> "key:memory_card"
-                    "batteries" -> "key:battery"
-                    "sim_cards" -> "key:sim_packs"
-                    else -> "key:accessories"
-                }
+                val finalImg = selectedImageUrl.ifEmpty { defaultImageKeyForCategory(selCat) }
                 db.saveProduct(
                     Product(
                         id, nEn, nBn, selCat,
-                        existing?.descriptionEn ?: "", existing?.descriptionBn ?: "",
-                        price, 0.0, stock, existing?.imageUrl ?: imgKey,
+                        FormatUtil.clampString(descEnEt.text.toString(), 800),
+                        FormatUtil.clampString(descBnEt.text.toString(), 800),
+                        price, 0.0, stock, finalImg,
                         sku, pCode, FormatUtil.clampString(brandEt.text.toString(), 60),
-                        existing?.compareAtPrice ?: 0.0, true
+                        mrp, existing?.active ?: true
                     )
                 )
                 if (prefs.isOwnerMode) {
                     db.saveProductCost(ProductCost(id, FormatUtil.clampPositive(FormatUtil.parseDouble(costEt.text.toString())), prefs.effectiveEmail()))
                 }
+                imgExec.shutdown()
                 UiKit.toast(context, I18n.pick(lang, "Saved!", "সেভ হয়েছে!"))
                 onDataChanged()
-            }
-            .setNegativeButton(I18n.pick(lang, "Cancel", "বাতিল"), null)
-        if (existing != null) {
-            dlg.setNeutralButton(I18n.pick(lang, "Delete", "মুছুন")) { _, _ ->
-                UiKit.confirmDelete(context, lang, existing.nameEn) {
-                    db.deleteProduct(existing.id)
-                    onDataChanged()
+            },
+            onNegative = { imgExec.shutdown() },
+            onNeutral = if (existing != null) {
+                {
+                    imgExec.shutdown()
+                    UiKit.confirmDelete(context, lang, existing.nameEn) {
+                        db.deleteProduct(existing.id)
+                        onDataChanged()
+                    }
                 }
-            }
-        }
-        dlg.show()
+            } else null
+        )
     }
 
     private fun showSortDialog(lang: String) {
@@ -709,17 +1010,30 @@ class InventoryScreen(
             "price_desc" to I18n.pick(lang, "Price (High → Low)", "দাম (বেশি → কম)"),
             "value_desc" to I18n.pick(lang, "Stock Value (High → Low)", "স্টক মূল্য (বেশি → কম)")
         )
-        val labels = options.map { it.second }.toTypedArray()
-        val checked = options.indexOfFirst { it.first == sortBy }.coerceAtLeast(0)
-        AlertDialog.Builder(context)
-            .setTitle(I18n.pick(lang, "Sort Inventory", "তালিকা সাজান"))
-            .setSingleChoiceItems(labels, checked) { dlg, which ->
-                sortBy = options[which].first
-                dlg.dismiss()
+        val box = UiKit.vBox(context, 2)
+        var dlgRef: android.app.Dialog? = null
+        options.forEach { (key, label) ->
+            val active = sortBy == key
+            val row = UiKit.softBtn(
+                context,
+                if (active) "✓  $label" else label,
+                if (active) UiColors.GOLD_SOFT else UiColors.MUTED_BG,
+                if (active) UiColors.GOLD_FG else UiColors.NAVY,
+                minHeightDp = 44
+            ) {
+                sortBy = key
+                dlgRef?.dismiss()
                 onDataChanged()
             }
-            .setNegativeButton(I18n.pick(lang, "Cancel", "বাতিল"), null)
-            .show()
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(6) })
+        }
+        dlgRef = UiKit.showThemedDialog(
+            context = context,
+            title = I18n.pick(lang, "Sort Inventory", "তালিকা সাজান"),
+            bodyView = box,
+            negativeLabel = I18n.pick(lang, "Cancel", "বাতিল"),
+            lang = lang
+        )
     }
 
     private fun sortLabel(key: String, lang: String): String = when (key) {
