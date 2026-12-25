@@ -28,26 +28,47 @@ import java.util.concurrent.Executors
  */
 object UpdateDialog {
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            runnable.run()
+        }.apply {
+            isDaemon = true
+            name = "asfi-update-check"
+        }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
-    private const val AUTO_CHECK_COOLDOWN_MS = 30 * 60 * 1000L // 30 minutes
+    private const val AUTO_CHECK_COOLDOWN_MS = 60 * 60 * 1000L // 1 hour
+    private const val LAUNCH_DEFER_MS = 1500L
 
     fun checkSilentlyOnLaunch(activity: Activity, prefs: SessionPrefs) {
         val now = System.currentTimeMillis()
         if (now - prefs.lastUpdateCheckMs < AUTO_CHECK_COOLDOWN_MS) return
-        prefs.lastUpdateCheckMs = now
 
-        executor.execute {
-            val result = AppUpdateChecker.checkLatestRelease()
-            mainHandler.post {
-                if (activity.isFinishing) return@post
-                if (result is AppUpdateChecker.CheckResult.UpdateAvailable) {
-                    val rel = result.release
-                    if (rel.tagName != prefs.skippedUpdateTag) {
-                        showUpdateAvailable(activity, prefs, rel)
+        // Wait until first frame is drawn so app startup stays instantaneous
+        activity.window?.decorView?.post {
+            mainHandler.postDelayed({
+                if (activity.isFinishing) return@postDelayed
+                prefs.lastUpdateCheckMs = System.currentTimeMillis()
+                executor.execute {
+                    val result = AppUpdateChecker.checkLatestRelease(
+                        cachedEtag = prefs.updateEtag,
+                        cachedJson = prefs.cachedReleaseJson
+                    ) { etag, json ->
+                        prefs.updateEtag = etag
+                        prefs.cachedReleaseJson = json
+                    }
+                    mainHandler.post {
+                        if (activity.isFinishing) return@post
+                        if (result is AppUpdateChecker.CheckResult.UpdateAvailable) {
+                            val rel = result.release
+                            if (rel.tagName != prefs.skippedUpdateTag) {
+                                showUpdateAvailable(activity, prefs, rel)
+                            }
+                        }
                     }
                 }
-            }
+            }, LAUNCH_DEFER_MS)
         }
     }
 
@@ -61,7 +82,13 @@ object UpdateDialog {
         checkingDlg.show()
 
         executor.execute {
-            val result = AppUpdateChecker.checkLatestRelease()
+            val result = AppUpdateChecker.checkLatestRelease(
+                cachedEtag = prefs.updateEtag,
+                cachedJson = prefs.cachedReleaseJson
+            ) { etag, json ->
+                prefs.updateEtag = etag
+                prefs.cachedReleaseJson = json
+            }
             prefs.lastUpdateCheckMs = System.currentTimeMillis()
             mainHandler.post {
                 try { if (checkingDlg.isShowing) checkingDlg.dismiss() } catch (_: Exception) {}

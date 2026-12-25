@@ -52,6 +52,14 @@ class SessionPrefs(context: Context) {
         get() = sp.getLong("last_update_check_ms", 0L)
         set(value) = sp.edit().putLong("last_update_check_ms", value).apply()
 
+    var updateEtag: String
+        get() = sp.getString("update_etag", "") ?: ""
+        set(value) = sp.edit().putString("update_etag", value).apply()
+
+    var cachedReleaseJson: String
+        get() = sp.getString("cached_release_json", "") ?: ""
+        set(value) = sp.edit().putString("cached_release_json", value).apply()
+
     val isCloudSignedIn: Boolean
         get() = idToken.isNotEmpty() || refreshToken.isNotEmpty()
 

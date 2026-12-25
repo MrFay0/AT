@@ -38,75 +38,94 @@ object AppUpdateChecker {
         data class Error(val message: String) : CheckResult()
     }
 
-    fun checkLatestRelease(): CheckResult {
+    fun checkLatestRelease(
+        cachedEtag: String = "",
+        cachedJson: String = "",
+        onCacheUpdate: ((etag: String, json: String) -> Unit)? = null
+    ): CheckResult {
         var conn: HttpURLConnection? = null
         return try {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
             conn = openHttps(apiUrl).apply {
                 requestMethod = "GET"
-                connectTimeout = 12000
-                readTimeout = 12000
+                connectTimeout = 3500
+                readTimeout = 4500
+                useCaches = true
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "AsfiTelecomAdmin/${BuildConfig.VERSION_NAME}")
+                if (cachedEtag.isNotEmpty() && cachedJson.isNotEmpty()) {
+                    setRequestProperty("If-None-Match", cachedEtag)
+                }
             }
             val code = conn.responseCode
+            if (code == 304 && cachedJson.isNotEmpty()) {
+                return parseReleaseJson(cachedJson)
+            }
             if (code == 404) {
                 return CheckResult.UpToDate("none")
             }
             if (code !in 200..299) {
-                return CheckResult.Error("GitHub API returned HTTP $code")
+                return CheckResult.Error("HTTP $code")
             }
 
             val body = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "").trim()
-            if (tag.isEmpty()) {
-                return CheckResult.UpToDate("none")
+            val newEtag = conn.getHeaderField("ETag")?.trim() ?: ""
+            if (newEtag.isNotEmpty() && onCacheUpdate != null) {
+                onCacheUpdate(newEtag, body)
             }
-            val cleanVer = normalizeVersionName(tag)
-            val name = json.optString("name", tag).trim().ifEmpty { tag }
-            val notes = json.optString("body", "").trim()
-            val htmlUrl = json.optString("html_url", "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest")
-            val publishedAt = json.optString("published_at", "").take(10)
-
-            var apkUrl = ""
-            var apkName = ""
-            var apkSize = 0L
-            val assets = json.optJSONArray("assets")
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    val fname = a.optString("name", "")
-                    if (fname.lowercase(Locale.US).endsWith(".apk")) {
-                        apkUrl = a.optString("browser_download_url", "")
-                        apkName = fname
-                        apkSize = a.optLong("size", 0L)
-                        break
-                    }
-                }
-            }
-
-            val info = ReleaseInfo(
-                tagName = tag,
-                versionName = cleanVer,
-                title = name,
-                notes = notes,
-                releasePageUrl = htmlUrl,
-                apkDownloadUrl = apkUrl,
-                apkFileName = apkName,
-                apkSizeBytes = apkSize,
-                publishedAt = publishedAt
-            )
-
-            if (isNewerVersion(cleanVer, BuildConfig.VERSION_NAME)) {
-                CheckResult.UpdateAvailable(info)
-            } else {
-                CheckResult.UpToDate(tag)
-            }
+            parseReleaseJson(body)
         } catch (e: Exception) {
             CheckResult.Error(e.message ?: "Unable to check updates")
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun parseReleaseJson(body: String): CheckResult {
+        val json = JSONObject(body)
+        val tag = json.optString("tag_name", "").trim()
+        if (tag.isEmpty()) {
+            return CheckResult.UpToDate("none")
+        }
+        val cleanVer = normalizeVersionName(tag)
+        val name = json.optString("name", tag).trim().ifEmpty { tag }
+        val notes = json.optString("body", "").trim()
+        val htmlUrl = json.optString("html_url", "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest")
+        val publishedAt = json.optString("published_at", "").take(10)
+
+        var apkUrl = ""
+        var apkName = ""
+        var apkSize = 0L
+        val assets = json.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val fname = a.optString("name", "")
+                if (fname.lowercase(Locale.US).endsWith(".apk")) {
+                    apkUrl = a.optString("browser_download_url", "")
+                    apkName = fname
+                    apkSize = a.optLong("size", 0L)
+                    break
+                }
+            }
+        }
+
+        val info = ReleaseInfo(
+            tagName = tag,
+            versionName = cleanVer,
+            title = name,
+            notes = notes,
+            releasePageUrl = htmlUrl,
+            apkDownloadUrl = apkUrl,
+            apkFileName = apkName,
+            apkSizeBytes = apkSize,
+            publishedAt = publishedAt
+        )
+
+        return if (isNewerVersion(cleanVer, BuildConfig.VERSION_NAME)) {
+            CheckResult.UpdateAvailable(info)
+        } else {
+            CheckResult.UpToDate(tag)
         }
     }
 

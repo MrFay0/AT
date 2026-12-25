@@ -18,7 +18,8 @@ android {
         buildConfigField("String", "FIREBASE_DATABASE_ID", "\"ai-studio-asfitelecom-6f95f62e-ff22-442d-a178-60876cb3e496\"")
         buildConfigField("String", "FIREBASE_WEB_API_KEY", "\"AIzaSyCZKbz8BVk14maPuXbD3HYO41ZIOAQnV0M\"")
         buildConfigField("String", "BOOTSTRAPPED_OWNER_EMAIL", "\"mrfay.fahim@gmail.com\"")
-        buildConfigField("String", "GITHUB_REPO", "\"MrFay0/AsfiTelecom\"")
+        val repoSlug = (project.findProperty("appGithubRepo") as? String)?.takeIf { it.isNotBlank() } ?: "MrFay0/AT"
+        buildConfigField("String", "GITHUB_REPO", "\"$repoSlug\"")
     }
 
     buildFeatures {

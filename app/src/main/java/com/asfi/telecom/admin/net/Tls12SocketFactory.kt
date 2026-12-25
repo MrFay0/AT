@@ -47,15 +47,25 @@ class Tls12SocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFact
     }
 
     companion object {
-        fun applyIfLegacy(conn: HttpsURLConnection) {
-            if (Build.VERSION.SDK_INT in 16..21) {
-                try {
+        @Volatile
+        private var cachedFactory: Tls12SocketFactory? = null
+
+        private fun getOrCreateFactory(): Tls12SocketFactory? {
+            cachedFactory?.let { return it }
+            return synchronized(this) {
+                cachedFactory ?: try {
                     val sc = SSLContext.getInstance("TLS")
                     sc.init(null, null, null)
-                    conn.sslSocketFactory = Tls12SocketFactory(sc.socketFactory)
+                    Tls12SocketFactory(sc.socketFactory).also { cachedFactory = it }
                 } catch (_: Throwable) {
-                    // Fallback to system default
+                    null
                 }
+            }
+        }
+
+        fun applyIfLegacy(conn: HttpsURLConnection) {
+            if (Build.VERSION.SDK_INT in 16..21) {
+                getOrCreateFactory()?.let { conn.sslSocketFactory = it }
             }
         }
     }
