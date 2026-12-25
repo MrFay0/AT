@@ -191,7 +191,7 @@ class RestockBarcodesScreen(
             name = cleanName,
             category = draftCategory,
             brand = FormatUtil.clampString(draftBrand, 60),
-            descriptionEn = FormatUtil.clampString(draftDesc, 800),
+            descriptionEn = FormatUtil.clampString(draftDesc, 400),
             imageUrl = draftImageUrl.ifEmpty { defaultImageKey(draftCategory) },
             sellPrice = sell,
             costPrice = cost,

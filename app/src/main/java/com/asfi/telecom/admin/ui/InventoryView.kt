@@ -974,8 +974,8 @@ class InventoryScreen(
                 db.saveProduct(
                     Product(
                         id, nEn, nBn, selCat,
-                        FormatUtil.clampString(descEnEt.text.toString(), 800),
-                        FormatUtil.clampString(descBnEt.text.toString(), 800),
+                        FormatUtil.clampString(descEnEt.text.toString(), 400),
+                        FormatUtil.clampString(descBnEt.text.toString(), 400),
                         price, 0.0, stock, finalImg,
                         sku, pCode, FormatUtil.clampString(brandEt.text.toString(), 60),
                         mrp, existing?.active ?: true

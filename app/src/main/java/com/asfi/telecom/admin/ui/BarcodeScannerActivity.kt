@@ -63,6 +63,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private lateinit var formatTv: TextView
     private lateinit var torchBtn: TextView
     private lateinit var macroBtn: TextView
+    private lateinit var switchCamBtn: TextView
     private lateinit var zoomRow: LinearLayout
     private lateinit var zoomLabelTv: TextView
     private lateinit var permissionBox: LinearLayout
@@ -71,6 +72,9 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
 
     private var camera: Camera? = null
     private var cameraId = 0
+    private var useFrontCamera = true
+    private var isFrontCamera = false
+    private var cameraCount = 0
     private var displayOrientation = 90
     private var surfaceReady = false
     private var torchOn = false
@@ -227,6 +231,16 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         }
         topBar.addView(torchBtn)
 
+        cameraCount = try { Camera.getNumberOfCameras() } catch (_: Exception) { 0 }
+        switchCamBtn = UiKit.safeButton(this, I18n.pick(lang, "⇄ Back", "⇄ ব্যাক"), UiColors.NAVY_SURFACE, UiColors.GOLD, UiColors.GOLD, minHeightDp = 48, sizeSp = 11.5f, radiusDp = 12) {
+            toggleCameraFacing()
+        }.apply {
+            visibility = if (cameraCount > 1) View.VISIBLE else View.GONE
+            contentDescription = I18n.pick(lang, "Switch Camera", "ক্যামেরা পরিবর্তন")
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { leftMargin = dp(6) }
+        }
+        topBar.addView(switchCamBtn)
+
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Bottom Bar (Zoom pill + Status + Manual SKU fallback)
@@ -381,7 +395,21 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private fun openCamera() {
         if (camera != null || !surfaceReady || finishedWithResult) return
         try {
-            cameraId = findBackCameraId()
+            val preferredFacing = if (useFrontCamera) {
+                Camera.CameraInfo.CAMERA_FACING_FRONT
+            } else {
+                Camera.CameraInfo.CAMERA_FACING_BACK
+            }
+            cameraId = findCameraId(preferredFacing)
+            if (cameraId >= 0) {
+                val info = Camera.CameraInfo()
+                Camera.getCameraInfo(cameraId, info)
+                isFrontCamera = (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT)
+            } else {
+                isFrontCamera = false
+            }
+            updateSwitchButtonLabel()
+
             val cam = if (cameraId >= 0) Camera.open(cameraId) else Camera.open()
             camera = cam
 
@@ -489,23 +517,52 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     }
 
     private fun updateFocusBadge() {
+        val side = if (isFrontCamera) I18n.pick(lang, "Front", "ফ্রন্ট") else I18n.pick(lang, "Back", "ব্যাক")
         formatTv.text = when {
-            macroActive -> I18n.pick(lang, "Full Frame · Macro Close-Up", "ফুল ফ্রেম · ম্যাক্রো ফোকাস")
-            continuousSupported -> I18n.pick(lang, "Full Frame · Continuous Focus", "ফুল ফ্রেম · কন্টিনিউয়াস ফোকাস")
-            else -> I18n.pick(lang, "Full Frame · Tap to Focus", "ফুল ফ্রেম · ট্যাপ করে ফোকাস")
+            macroActive -> I18n.pick(lang, "$side · Macro Close-Up", "$side · ম্যাক্রো ফোকাস")
+            continuousSupported -> I18n.pick(lang, "$side · Continuous Focus", "$side · কন্টিনিউয়াস ফোকাস")
+            else -> I18n.pick(lang, "$side · Tap to Focus", "$side · ট্যাপ করে ফোকাস")
         }
+    }
+
+    private fun updateSwitchButtonLabel() {
+        if (!::switchCamBtn.isInitialized) return
+        switchCamBtn.text = if (isFrontCamera) {
+            I18n.pick(lang, "⇄ Back", "⇄ ব্যাক")
+        } else {
+            I18n.pick(lang, "⇄ Front", "⇄ ফ্রন্ট")
+        }
+    }
+
+    private fun toggleCameraFacing() {
+        if (cameraCount < 2 || finishedWithResult) return
+        useFrontCamera = !isFrontCamera
+        macroActive = false
+        macroBtn.setCompatBackground(roundedBg(this, UiColors.NAVY_SURFACE, UiColors.BORDER_STRONG, 1, 12))
+        torchOn = false
+        torchBtn.text = I18n.pick(lang, "Flash", "ফ্ল্যাশ")
+        torchBtn.setCompatBackground(roundedBg(this, UiColors.GOLD, 0, 0, 12))
+        torchBtn.setTextColor(UiColors.NAVY)
+        mainHandler.removeCallbacks(legacyFocusRunnable)
+        mainHandler.removeCallbacks(revertContinuousRunnable)
+        releaseCamera()
+        openCamera()
     }
 
     private fun startSafeAutoFocus(normX: Float?, normY: Float?, showIndicator: Boolean) {
         val cam = camera ?: return
         if (isFocusing || finishedWithResult) return
+        val params = try { cam.parameters } catch (_: Exception) { return }
+        val focusModes = params.supportedFocusModes ?: emptyList()
+        val canManualFocus = focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO) ||
+            focusModes.contains(Camera.Parameters.FOCUS_MODE_MACRO)
+        if (!canManualFocus) return
+
         isFocusing = true
         mainHandler.removeCallbacks(revertContinuousRunnable)
 
         try {
             cam.cancelAutoFocus()
-            val params = cam.parameters
-            val focusModes = params.supportedFocusModes ?: emptyList()
 
             // Switch temporarily to AUTO (or keep MACRO) for explicit tap-to-focus
             if (macroActive && hasMacro) {
@@ -562,7 +619,8 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     }
 
     private fun mapTapToCameraRect(nx: Float, ny: Float): Rect {
-        val clampedX = nx.coerceIn(0f, 1f)
+        val rawX = nx.coerceIn(0f, 1f)
+        val clampedX = if (isFrontCamera) 1f - rawX else rawX
         val clampedY = ny.coerceIn(0f, 1f)
         // Rotate normalized screen coordinates into camera sensor [-1000..1000] space
         val (sx, sy) = when (displayOrientation) {
@@ -653,12 +711,12 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         torchOn = false
     }
 
-    private fun findBackCameraId(): Int {
+    private fun findCameraId(preferredFacing: Int): Int {
         val info = Camera.CameraInfo()
-        val count = Camera.getNumberOfCameras()
+        val count = try { Camera.getNumberOfCameras() } catch (_: Exception) { 0 }
         for (i in 0 until count) {
             Camera.getCameraInfo(i, info)
-            if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) return i
+            if (info.facing == preferredFacing) return i
         }
         return if (count > 0) 0 else -1
     }

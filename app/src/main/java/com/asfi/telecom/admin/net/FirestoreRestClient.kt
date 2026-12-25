@@ -328,9 +328,104 @@ class FirestoreRestClient(
         return db.mergeCollectionLatestWins(collection, batch)
     }
 
+    private fun checkDocExists(collection: String, docId: String, token: String): Boolean {
+        return try {
+            val conn = openHttps("$docsBaseUrl/$collection/$docId", "GET")
+            if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
+            val (code, _) = readResponse(conn)
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clamp(s: String, max: Int): String = FormatUtil.clampString(s, max)
+
+    private fun sanitizeForPush(collection: String, plain: JSONObject) {
+        when (collection) {
+            "products" -> {
+                val nEn = clamp(plain.optString("nameEn", ""), 120).ifEmpty { "Product" }
+                val nBn = clamp(plain.optString("nameBn", ""), 120).ifEmpty { nEn }
+                val allowedCats = setOf("chargers", "batteries", "headphones", "memory_cards", "sim_cards", "accessories")
+                val cat = plain.optString("category", "accessories").let { if (it in allowedCats) it else "accessories" }
+                val img = plain.optString("imageUrl", "key:accessories").let {
+                    if (it.length > 45000) "key:accessories" else it
+                }
+                val skuRaw = plain.optString("sku", "").trim().uppercase()
+                val sku = if (skuRaw.matches(Regex("^(|[A-Z0-9\\-]{4,24})$"))) skuRaw else ""
+                val codeRaw = plain.optString("priceCode", "").trim().uppercase()
+                val pCode = if (codeRaw.matches(Regex("^(|[A-Z]{1,2}[A-E][0-9])$"))) codeRaw else ""
+                plain.put("nameEn", nEn)
+                plain.put("nameBn", nBn)
+                plain.put("category", cat)
+                plain.put("descriptionEn", clamp(plain.optString("descriptionEn", ""), 400))
+                plain.put("descriptionBn", clamp(plain.optString("descriptionBn", ""), 400))
+                plain.put("price", FormatUtil.clampPositive(plain.optDouble("price", 0.0)))
+                plain.put("costPrice", FormatUtil.clampPositive(plain.optDouble("costPrice", 0.0)))
+                plain.put("stock", plain.optInt("stock", 0).coerceIn(0, 1000000))
+                plain.put("imageUrl", img)
+                plain.put("sku", sku)
+                plain.put("priceCode", pCode)
+                plain.put("brand", clamp(plain.optString("brand", ""), 60))
+                plain.put("compareAtPrice", FormatUtil.clampPositive(plain.optDouble("compareAtPrice", 0.0)))
+            }
+            "services" -> {
+                val tEn = clamp(plain.optString("titleEn", ""), 120).ifEmpty { "Service" }
+                val tBn = clamp(plain.optString("titleBn", ""), 120).ifEmpty { tEn }
+                plain.put("titleEn", tEn)
+                plain.put("titleBn", tBn)
+                plain.put("descriptionEn", clamp(plain.optString("descriptionEn", ""), 400))
+                plain.put("descriptionBn", clamp(plain.optString("descriptionBn", ""), 400))
+                plain.put("turnaroundEn", clamp(plain.optString("turnaroundEn", ""), 60))
+                plain.put("turnaroundBn", clamp(plain.optString("turnaroundBn", ""), 60))
+            }
+            "dues" -> {
+                val total = FormatUtil.clampPositive(plain.optDouble("totalAmount", 0.0))
+                val paid = FormatUtil.clampPositive(plain.optDouble("paidAmount", 0.0)).coerceAtMost(total)
+                val due = FormatUtil.clampPositive(plain.optDouble("dueAmount", 0.0)).coerceAtMost(total)
+                plain.put("customerName", clamp(plain.optString("customerName", ""), 100).ifEmpty { "Customer" })
+                plain.put("description", clamp(plain.optString("description", ""), 200).ifEmpty { "Shop Due" })
+                plain.put("totalAmount", total)
+                plain.put("paidAmount", paid)
+                plain.put("dueAmount", due)
+            }
+            "transactions" -> {
+                plain.put("category", clamp(plain.optString("category", ""), 60).ifEmpty { "general" })
+                plain.put("title", clamp(plain.optString("title", ""), 140).ifEmpty { "Entry" })
+                plain.put("customerName", clamp(plain.optString("customerName", ""), 100))
+                plain.put("phone", clamp(plain.optString("phone", ""), 20))
+                plain.put("notes", clamp(plain.optString("notes", ""), 300))
+            }
+            "recharges" -> {
+                plain.put("customerName", clamp(plain.optString("customerName", ""), 100))
+                plain.put("notes", clamp(plain.optString("notes", ""), 250))
+            }
+            "deals" -> {
+                val tEn = clamp(plain.optString("titleEn", ""), 120).ifEmpty { "Deal" }
+                plain.put("titleEn", tEn)
+                plain.put("titleBn", clamp(plain.optString("titleBn", ""), 120).ifEmpty { tEn })
+                plain.put("badgeTextEn", clamp(plain.optString("badgeTextEn", ""), 40))
+                plain.put("badgeTextBn", clamp(plain.optString("badgeTextBn", ""), 40))
+            }
+            "banners" -> {
+                val tEn = clamp(plain.optString("titleEn", ""), 120).ifEmpty { "Banner" }
+                plain.put("titleEn", tEn)
+                plain.put("titleBn", clamp(plain.optString("titleBn", ""), 120).ifEmpty { tEn })
+                plain.put("subtitleEn", clamp(plain.optString("subtitleEn", ""), 240))
+                plain.put("subtitleBn", clamp(plain.optString("subtitleBn", ""), 240))
+                plain.put("ctaLabelEn", clamp(plain.optString("ctaLabelEn", ""), 40))
+                plain.put("ctaLabelBn", clamp(plain.optString("ctaLabelBn", ""), 40))
+            }
+            "coupons" -> {
+                plain.put("descriptionEn", clamp(plain.optString("descriptionEn", ""), 160))
+                plain.put("descriptionBn", clamp(plain.optString("descriptionBn", ""), 160))
+            }
+        }
+    }
+
     /**
-     * Pushes all queued local mutations to Firestore using commit + REQUEST_TIME server timestamps
-     * so firestore.rules timestamp checks pass 100%.
+     * Pushes all queued local mutations to Firestore using commit + REQUEST_TIME server timestamps.
+     * Existing docs use updateMask so immutable fields like createdAt stay identical to Firestore.
      */
     fun pushPending(): SyncResult {
         if (!prefs.isCloudSignedIn) {
@@ -351,12 +446,58 @@ class FirestoreRestClient(
                     writeObj.put("delete", docName)
                 } else {
                     val plain = JSONObject(op.payloadJson)
-                    val serverTsFields = serverTsFieldsFor(op.collection)
-                    val fields = JsonCodec.jsonToFirestoreFields(plain, serverTimestampFields = serverTsFields)
+                    sanitizeForPush(op.collection, plain)
+
+                    val existsOnServer = checkDocExists(op.collection, op.docId, token)
+                    if (existsOnServer && op.collection in IMMUTABLE_COLLECTIONS) {
+                        // firestore.rules denies updates to cashClosings & restockBatches once created
+                        db.removePendingOp(op.queueId)
+                        pushed++
+                        continue
+                    }
+
+                    val serverTsFields = if (existsOnServer) {
+                        updateServerTsFieldsFor(op.collection)
+                    } else {
+                        createServerTsFieldsFor(op.collection)
+                    }
+
+                    val omitKeys = HashSet<String>().apply { add("id") }
+                    if (existsOnServer) {
+                        val allowedMutable = allowedUpdateFieldsFor(op.collection)
+                        if (allowedMutable != null) {
+                            val keysIter = plain.keys()
+                            val toRemove = ArrayList<String>()
+                            while (keysIter.hasNext()) {
+                                val k = keysIter.next()
+                                if (k != "id" && k !in allowedMutable && k !in serverTsFields) {
+                                    toRemove.add(k)
+                                }
+                            }
+                            for (k in toRemove) plain.remove(k)
+                        }
+                    }
+
+                    val fields = JsonCodec.jsonToFirestoreFields(
+                        plain,
+                        serverTimestampFields = serverTsFields,
+                        omitKeys = omitKeys
+                    )
                     val updateObj = JSONObject()
                         .put("name", docName)
                         .put("fields", fields)
                     writeObj.put("update", updateObj)
+
+                    // On update, restrict write to only the fields in update.fields so createdAt is untouched
+                    if (existsOnServer) {
+                        val maskPaths = JSONArray()
+                        val fKeys = fields.keys()
+                        while (fKeys.hasNext()) {
+                            maskPaths.put(fKeys.next())
+                        }
+                        writeObj.put("updateMask", JSONObject().put("fieldPaths", maskPaths))
+                    }
+
                     if (serverTsFields.isNotEmpty()) {
                         val transforms = JSONArray()
                         for (f in serverTsFields) {
@@ -378,9 +519,7 @@ class FirestoreRestClient(
                     db.removePendingOp(op.queueId)
                     pushed++
                 } else {
-                    val msg = try {
-                        JSONObject(resp).optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
-                    } catch (_: Exception) { "HTTP $code" }
+                    val msg = extractErrorMessage(code, resp)
                     return SyncResult(pushed > 0, "Push stopped at ${op.collection}/${op.docId}: $msg", pushedCount = pushed)
                 }
             } catch (e: Exception) {
@@ -391,9 +530,42 @@ class FirestoreRestClient(
         return SyncResult(true, "Pushed $pushed change(s) to cloud.", pushedCount = pushed)
     }
 
-    private fun serverTsFieldsFor(collection: String): Set<String> = when (collection) {
+    private fun createServerTsFieldsFor(collection: String): Set<String> = when (collection) {
         "transactions", "recharges", "cashClosings", "restockBatches", "saleProfitLogs" -> setOf("createdAt")
         "productCosts" -> setOf("updatedAt")
         else -> setOf("createdAt", "updatedAt")
+    }
+
+    private fun updateServerTsFieldsFor(collection: String): Set<String> = when (collection) {
+        "transactions", "recharges", "cashClosings", "restockBatches", "saleProfitLogs" -> emptySet()
+        else -> setOf("updatedAt")
+    }
+
+    private fun allowedUpdateFieldsFor(collection: String): Set<String>? = when (collection) {
+        "products" -> setOf(
+            "nameEn", "nameBn", "category", "descriptionEn", "descriptionBn",
+            "price", "costPrice", "stock", "imageUrl", "sku", "priceCode",
+            "brand", "compareAtPrice", "active"
+        )
+        "services" -> setOf(
+            "titleEn", "titleBn", "category", "descriptionEn", "descriptionBn",
+            "estimatedPrice", "turnaroundEn", "turnaroundBn", "active"
+        )
+        "orders" -> setOf("status", "notes")
+        "repairs" -> setOf("status", "estimatedCost", "finalCost", "issueNotes", "warrantyDays", "warrantyExpiresAt")
+        "transactions" -> setOf("type", "category", "title", "amount", "paymentMethod", "customerName", "phone", "notes", "occurredAt")
+        "dues" -> setOf("customerName", "phone", "description", "totalAmount", "paidAmount", "dueAmount", "status")
+        "recharges" -> setOf("paymentStatus", "notes", "commission")
+        "staffInvites" -> setOf("displayName", "role", "active")
+        "deals" -> setOf("titleEn", "titleBn", "productId", "dealPrice", "originalPrice", "discountPercent", "endsAt", "badgeTextEn", "badgeTextBn", "active")
+        "banners" -> setOf("titleEn", "titleBn", "subtitleEn", "subtitleBn", "ctaLabelEn", "ctaLabelBn", "targetPage", "accentTheme", "sortOrder", "active")
+        "coupons" -> setOf("discountType", "discountValue", "minOrderAmount", "maxDiscount", "expiresAt", "descriptionEn", "descriptionBn", "active")
+        "productCosts" -> setOf("costPrice", "lastUpdatedByEmail")
+        "saleProfitLogs" -> setOf("items", "hasCostSnapshot", "totalCostAmount")
+        else -> null
+    }
+
+    companion object {
+        private val IMMUTABLE_COLLECTIONS = setOf("cashClosings", "restockBatches")
     }
 }
