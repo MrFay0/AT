@@ -32,6 +32,7 @@ import com.asfi.telecom.admin.ui.SalesPosScreen
 import com.asfi.telecom.admin.ui.StaffAccessScreen
 import com.asfi.telecom.admin.ui.UiColors
 import com.asfi.telecom.admin.ui.UiKit
+import com.asfi.telecom.admin.ui.UpdateDialog
 import com.asfi.telecom.admin.ui.dp
 import com.asfi.telecom.admin.ui.gradientBg
 import com.asfi.telecom.admin.ui.roundedBg
@@ -149,6 +150,9 @@ class MainActivity : Activity() {
 
         setContentView(rootLayout)
         renderAll()
+
+        // Silently check GitHub Releases for a newer APK on launch (cooldown-throttled)
+        UpdateDialog.checkSilentlyOnLaunch(this, app.prefs)
     }
 
     @Suppress("DEPRECATION")
@@ -317,6 +321,7 @@ class MainActivity : Activity() {
             entries.add(Triple("staff", I18n.pick(lang, "Staff Access", "স্টাফ অ্যাক্সেস"), "users"))
         }
         entries.add(Triple("cloud", I18n.pick(lang, "Cloud Sync", "ক্লাউড সিঙ্ক"), "sync"))
+        entries.add(Triple("update", I18n.pick(lang, "Updates (v${BuildConfig.VERSION_NAME})", "আপডেট (v${BuildConfig.VERSION_NAME})"), "chart"))
 
         val container = UiKit.vBox(this, 14)
         lateinit var dialog: AlertDialog
@@ -340,11 +345,13 @@ class MainActivity : Activity() {
                         isClickable = true
                         setOnClickListener {
                             dialog.dismiss()
-                            if (id == "cloud") {
-                                CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.cloud) { renderAll() }
-                            } else {
-                                activeTab = id
-                                renderAll()
+                            when (id) {
+                                "cloud" -> CloudSyncDialog.show(this@MainActivity, app.prefs, app.db, app.cloud) { renderAll() }
+                                "update" -> UpdateDialog.checkInteractive(this@MainActivity, app.prefs)
+                                else -> {
+                                    activeTab = id
+                                    renderAll()
+                                }
                             }
                         }
                         addView(AppIconView(this@MainActivity, iconKind, UiColors.NAVY, UiColors.RED).apply {

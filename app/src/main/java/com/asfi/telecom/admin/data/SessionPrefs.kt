@@ -44,6 +44,14 @@ class SessionPrefs(context: Context) {
         get() = sp.getBoolean("seeded_local_v1", false)
         set(value) = sp.edit().putBoolean("seeded_local_v1", value).apply()
 
+    var skippedUpdateTag: String
+        get() = sp.getString("skipped_update_tag", "") ?: ""
+        set(value) = sp.edit().putString("skipped_update_tag", value.trim()).apply()
+
+    var lastUpdateCheckMs: Long
+        get() = sp.getLong("last_update_check_ms", 0L)
+        set(value) = sp.edit().putLong("last_update_check_ms", value).apply()
+
     val isCloudSignedIn: Boolean
         get() = idToken.isNotEmpty() || refreshToken.isNotEmpty()
 
