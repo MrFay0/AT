@@ -48,8 +48,8 @@ object AppUpdateChecker {
             val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
             conn = openHttps(apiUrl).apply {
                 requestMethod = "GET"
-                connectTimeout = 3500
-                readTimeout = 4500
+                connectTimeout = if (Build.VERSION.SDK_INT <= 21) 6000 else 3500
+                readTimeout = if (Build.VERSION.SDK_INT <= 21) 7000 else 4500
                 useCaches = true
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "AsfiTelecomAdmin/${BuildConfig.VERSION_NAME}")
@@ -85,9 +85,23 @@ object AppUpdateChecker {
             }
             parseReleaseJson(body)
         } catch (e: Exception) {
-            checkLatestViaRedirect() ?: CheckResult.Error(e.message ?: "Unable to check updates")
+            checkLatestViaRedirect() ?: CheckResult.Error(formatNetworkError(e))
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    fun formatNetworkError(e: Exception): String {
+        val msg = e.message ?: ""
+        val isSsl = e is javax.net.ssl.SSLException ||
+            msg.contains("SSL handshake", ignoreCase = true) ||
+            msg.contains("SSL23_GET_SERVER_HELLO", ignoreCase = true) ||
+            msg.contains("handshake failure", ignoreCase = true)
+        return if (isSsl) {
+            "This older Android ${Build.VERSION.RELEASE} system cannot complete a modern secure (TLS 1.2) connection to GitHub. " +
+                "Download the latest APK on a newer phone or computer and copy/share it to this device to update."
+        } else {
+            msg.ifEmpty { "Unable to check updates" }
         }
     }
 

@@ -113,19 +113,24 @@ object UpdateDialog {
                         )
                     }
                     is AppUpdateChecker.CheckResult.Error -> {
+                        val releaseUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
                         UiKit.showThemedDialog(
                             context = activity,
                             title = I18n.pick(lang, "Update Check Failed", "আপডেট চেক ব্যর্থ"),
                             message = I18n.pick(
                                 lang,
-                                "Could not check GitHub Releases (${result.message}).\n\nIf this keeps happening, check your internet or make sure the GitHub repository (${BuildConfig.GITHUB_REPO}) is Public.",
-                                "GitHub এ সংযোগ করা যায়নি (${result.message})। ইন্টারনেট বা রিপোজিটরি সেটিংস যাচাই করুন।"
+                                "${result.message}\n\nRelease page: $releaseUrl",
+                                "${result.message}\n\nরিলিজ পেজ: $releaseUrl"
                             ),
                             positiveLabel = I18n.pick(lang, "Open GitHub", "GitHub খুলুন"),
+                            neutralLabel = I18n.pick(lang, "Copy Link", "লিংক কপি"),
                             negativeLabel = I18n.pick(lang, "Close", "বন্ধ"),
                             lang = lang,
                             onPositive = {
-                                openUrl(activity, "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest")
+                                openUrl(activity, releaseUrl)
+                            },
+                            onNeutral = {
+                                UiKit.copyToClipboard(activity, "GitHub Release", releaseUrl)
                             }
                         )
                     }
@@ -246,7 +251,7 @@ object UpdateDialog {
                         UiKit.showThemedDialog(
                             context = activity,
                             title = I18n.pick(lang, "Download Failed", "ডাউনলোড ব্যর্থ"),
-                            message = e.message ?: "Network error",
+                            message = AppUpdateChecker.formatNetworkError(e),
                             positiveLabel = I18n.pick(lang, "Open Browser", "ব্রাউজারে খুলুন"),
                             negativeLabel = I18n.pick(lang, "Close", "বন্ধ"),
                             lang = lang,
