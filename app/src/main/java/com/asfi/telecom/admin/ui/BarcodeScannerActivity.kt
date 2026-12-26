@@ -18,9 +18,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -28,13 +32,19 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.asfi.telecom.admin.AppFonts
 import com.asfi.telecom.admin.AsfiAdminApp
+import com.asfi.telecom.admin.data.SessionPrefs
+import com.asfi.telecom.admin.model.Product
+import com.asfi.telecom.admin.util.BarcodeCipher
 import com.asfi.telecom.admin.util.BarcodeDecoder
 import com.asfi.telecom.admin.util.I18n
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -69,10 +79,15 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private lateinit var permissionBox: LinearLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
+    private lateinit var suggestionsScroll: HorizontalScrollView
+    private lateinit var suggestionsRow: LinearLayout
+
+    private var prefs: SessionPrefs? = null
+    private var catalogProducts: List<Product> = emptyList()
 
     private var camera: Camera? = null
     private var cameraId = 0
-    private var useFrontCamera = true
+    private var useFrontCamera = false
     private var isFrontCamera = false
     private var cameraCount = 0
     private var displayOrientation = 90
@@ -81,6 +96,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private var hasTorch = false
     private var hasMacro = false
     private var macroActive = false
+    private var hasAutoFocus = false
     private var continuousSupported = false
     private var maxZoom = 0
     private var currentZoom = 0
@@ -88,6 +104,11 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private var finishedWithResult = false
     private var focusSupportedAreas = 0
     private var meteringSupportedAreas = 0
+
+    // USB OTG / Bluetooth HID barcode scanner gun burst capture
+    private val hidBuffer = StringBuilder()
+    private var hidLastKeyMs = 0L
+    private var hidFastHits = 0
 
     @Volatile
     private var decoding = false
@@ -121,7 +142,11 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lang = (application as? AsfiAdminApp)?.prefs?.lang ?: "en"
+        val app = application as? AsfiAdminApp
+        prefs = app?.prefs
+        lang = prefs?.lang ?: "en"
+        useFrontCamera = prefs?.scannerUseFrontCamera ?: false
+        catalogProducts = try { app?.db?.getProducts() ?: emptyList() } catch (_: Exception) { emptyList() }
         val customTitle = intent?.getStringExtra(EXTRA_TITLE)
             ?: I18n.pick(lang, "Scan Anywhere", "যেকোনো জায়গায় স্ক্যান")
 
@@ -132,10 +157,12 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             holder.addCallback(this@BarcodeScannerActivity)
             setOnTouchListener { v, ev ->
                 if (ev.action == MotionEvent.ACTION_DOWN) {
-                    val tx = ev.x
-                    val ty = ev.y
-                    overlayView.showFocusPoint(tx, ty, locked = false)
-                    startSafeAutoFocus(tx / v.width.coerceAtLeast(1), ty / v.height.coerceAtLeast(1), showIndicator = true)
+                    if (hasAutoFocus || hasMacro) {
+                        val tx = ev.x
+                        val ty = ev.y
+                        overlayView.showFocusPoint(tx, ty, locked = false)
+                        startSafeAutoFocus(tx / v.width.coerceAtLeast(1), ty / v.height.coerceAtLeast(1), showIndicator = true)
+                    }
                     true
                 } else false
             }
@@ -257,44 +284,85 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
                 bottomMargin = dp(8)
             }
         }
-        zoomRow.addView(UiKit.safeButton(this, "−", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 40, sizeSp = 16f, radiusDp = 20) {
+        zoomRow.addView(UiKit.safeButton(this, "−", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 48, sizeSp = 16f, radiusDp = 24) {
             adjustZoom(-maxOf(1, maxZoom / 6))
         })
         zoomLabelTv = UiKit.text(this, "1.0x", 12f, UiColors.GOLD, bold = true, mono = true).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
+            setPadding(dp(12), 0, dp(12), 0)
         }
         zoomRow.addView(zoomLabelTv)
-        zoomRow.addView(UiKit.safeButton(this, "+", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 40, sizeSp = 16f, radiusDp = 20) {
+        zoomRow.addView(UiKit.safeButton(this, "+", UiColors.NAVY_SURFACE, UiColors.WHITE, 0, minHeightDp = 48, sizeSp = 16f, radiusDp = 24) {
             adjustZoom(maxOf(1, maxZoom / 6))
         })
         zoomRow.addHSpace(this, 8)
-        zoomRow.addView(UiKit.safeButton(this, "1x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 40, sizeSp = 11f, radiusDp = 16) {
+        zoomRow.addView(UiKit.safeButton(this, "1x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 48, sizeSp = 11f, radiusDp = 16) {
             setZoomLevel(0)
         })
         zoomRow.addHSpace(this, 6)
-        zoomRow.addView(UiKit.safeButton(this, "2x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 40, sizeSp = 11f, radiusDp = 16) {
-            setZoomLevel((maxZoom * 0.45f).toInt())
+        zoomRow.addView(UiKit.safeButton(this, "1.5x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 48, sizeSp = 11f, radiusDp = 16) {
+            setZoomLevel((maxZoom * 0.25f).toInt())
+        })
+        zoomRow.addHSpace(this, 6)
+        zoomRow.addView(UiKit.safeButton(this, "2x", UiColors.NAVY_SURFACE, Color.parseColor("#CBD5E1"), 0, minHeightDp = 48, sizeSp = 11f, radiusDp = 16) {
+            setZoomLevel((maxZoom * 0.48f).toInt())
         })
         bottomBar.addView(zoomRow)
 
         statusTv = UiKit.text(
             this,
-            I18n.pick(lang, "Show barcode anywhere on screen · Tap to focus", "স্ক্রিনের যেকোনো জায়গায় বারকোড ধরুন · ফোকাসে ট্যাপ করুন"),
-            12f, UiColors.WHITE, lang = lang
+            I18n.pick(
+                lang,
+                "Hold 25–40 cm back · Good light · Avoid glare",
+                "২৫–৪০ সেমি দূরে ধরুন · ভালো আলো · গ্লেয়ার এড়ান"
+            ),
+            11.5f, Color.parseColor("#E2E8F0"), lang = lang
         ).apply { gravity = Gravity.CENTER }
         bottomBar.addView(statusTv)
-        bottomBar.addSpace(this, 8)
+        bottomBar.addSpace(this, 6)
+
+        // Live quick SKU / name lookup suggestions (for blurry/damaged stickers)
+        suggestionsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        suggestionsRow = UiKit.hBox(this)
+        suggestionsScroll.addView(suggestionsRow)
+        bottomBar.addView(suggestionsScroll)
 
         val manualRow = UiKit.hBox(this)
-        val manualEt = UiKit.input(this, I18n.pick(lang, "Or enter SKU (AT-XXXXXX)...", "বা হাতে SKU লিখুন..."), mono = true).apply {
+        val manualEt = UiKit.input(
+            this,
+            I18n.pick(lang, "Last SKU digits, name, or USB gun...", "SKU-র শেষ সংখ্যা, নাম বা USB গান..."),
+            mono = true
+        ).apply {
             setCompatBackground(roundedBg(this@BarcodeScannerActivity, UiColors.WHITE, UiColors.GOLD, 1, 12))
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO) {
+                    val code = text.toString().trim()
+                    if (code.isNotEmpty()) {
+                        finishSuccess(code, "MANUAL")
+                    }
+                    true
+                } else false
+            }
         }
+        manualEt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                updateQuickSuggestions(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
         manualRow.addView(manualEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
         manualRow.addView(UiKit.goldBtn(this, I18n.pick(lang, "Use", "ব্যবহার")) {
             val code = manualEt.text.toString().trim()
             if (code.isNotEmpty()) returnResult(code, "MANUAL")
-            else UiKit.toast(this, I18n.pick(lang, "Enter a SKU or barcode first.", "আগে SKU বা বারকোড লিখুন।"))
+            else UiKit.toast(this, I18n.pick(lang, "Enter last SKU digits or product name.", "SKU-র শেষ সংখ্যা বা নাম লিখুন।"))
         })
         bottomBar.addView(manualRow)
         root.addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
@@ -428,6 +496,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             val focusModes = params.supportedFocusModes ?: emptyList()
             continuousSupported = focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ||
                 focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)
+            hasAutoFocus = focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO)
             hasMacro = focusModes.contains(Camera.Parameters.FOCUS_MODE_MACRO)
             focusSupportedAreas = params.maxNumFocusAreas
             meteringSupportedAreas = params.maxNumMeteringAreas
@@ -486,9 +555,9 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             permissionBox.visibility = View.GONE
             updateFocusBadge()
 
-            // Only run gentle periodic refocus if device lacks continuous autofocus!
+            // Only run gentle periodic refocus if device genuinely supports auto/macro focus (never on fixed-focus lenses)
             mainHandler.removeCallbacks(legacyFocusRunnable)
-            if (!continuousSupported) {
+            if (!continuousSupported && (hasAutoFocus || hasMacro)) {
                 mainHandler.postDelayed(legacyFocusRunnable, 1200L)
             }
         } catch (_: Exception) {
@@ -521,7 +590,8 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         formatTv.text = when {
             macroActive -> I18n.pick(lang, "$side · Macro Close-Up", "$side · ম্যাক্রো ফোকাস")
             continuousSupported -> I18n.pick(lang, "$side · Continuous Focus", "$side · কন্টিনিউয়াস ফোকাস")
-            else -> I18n.pick(lang, "$side · Tap to Focus", "$side · ট্যাপ করে ফোকাস")
+            hasAutoFocus || hasMacro -> I18n.pick(lang, "$side · Tap to Focus", "$side · ট্যাপ করে ফোকাস")
+            else -> I18n.pick(lang, "$side · Fixed Focus · 25–40 cm", "$side · ফিক্সড ফোকাস · ২৫–৪০ সেমি")
         }
     }
 
@@ -537,6 +607,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private fun toggleCameraFacing() {
         if (cameraCount < 2 || finishedWithResult) return
         useFrontCamera = !isFrontCamera
+        prefs?.scannerUseFrontCamera = useFrontCamera
         macroActive = false
         macroBtn.setCompatBackground(roundedBg(this, UiColors.NAVY_SURFACE, UiColors.BORDER_STRONG, 1, 12))
         torchOn = false
@@ -547,6 +618,91 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         mainHandler.removeCallbacks(revertContinuousRunnable)
         releaseCamera()
         openCamera()
+    }
+
+    private fun updateQuickSuggestions(rawQuery: String) {
+        val q = rawQuery.trim().lowercase(Locale.US)
+        suggestionsRow.removeAllViews()
+        if (q.length < 2 || catalogProducts.isEmpty()) {
+            suggestionsScroll.visibility = View.GONE
+            return
+        }
+        val matches = catalogProducts.filter { p ->
+            val sku = BarcodeCipher.getEffectiveProductSku(p).lowercase(Locale.US)
+            val code = BarcodeCipher.getEffectivePriceCode(p).lowercase(Locale.US)
+            sku.endsWith(q) || sku.contains(q) || code == q ||
+                p.nameEn.lowercase(Locale.US).contains(q) ||
+                p.nameBn.lowercase(Locale.US).contains(q)
+        }.take(6)
+
+        if (matches.isEmpty()) {
+            suggestionsScroll.visibility = View.GONE
+            return
+        }
+
+        matches.forEachIndexed { idx, p ->
+            val sku = BarcodeCipher.getEffectiveProductSku(p)
+            val shortName = (if (lang == "bn") p.nameBn.ifBlank { p.nameEn } else p.nameEn).take(16)
+            val chip = UiKit.safeButton(
+                this,
+                "$shortName · ${sku.takeLast(5)}",
+                UiColors.NAVY_SURFACE,
+                UiColors.GOLD,
+                UiColors.GOLD,
+                minHeightDp = 48,
+                sizeSp = 11f,
+                radiusDp = 12
+            ) {
+                finishSuccess(sku, "LOOKUP")
+            }
+            chip.contentDescription = "$shortName ($sku)"
+            suggestionsRow.addView(
+                chip,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
+                    if (idx > 0) leftMargin = dp(6)
+                }
+            )
+        }
+        suggestionsScroll.visibility = View.VISIBLE
+    }
+
+    /**
+     * Captures plug-and-play USB OTG or Bluetooth HID barcode scanner guns automatically.
+     * Standard scanner guns send rapid printable keystrokes (<90ms apart) ending in Enter.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!finishedWithResult && event.action == KeyEvent.ACTION_DOWN) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val gap = now - hidLastKeyMs
+            val fromHardware = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD && event.deviceId > 0
+
+            if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (hidBuffer.length >= 3 && (hidFastHits >= 2 || fromHardware)) {
+                    val scanned = hidBuffer.toString().trim()
+                    hidBuffer.setLength(0)
+                    hidFastHits = 0
+                    if (scanned.isNotEmpty()) {
+                        finishSuccess(scanned, "USB_SCANNER")
+                        return true
+                    }
+                }
+                hidBuffer.setLength(0)
+                hidFastHits = 0
+            } else {
+                val ch = event.unicodeChar
+                if (ch in 32..126) {
+                    if (gap > 160L) {
+                        hidBuffer.setLength(0)
+                        hidFastHits = 0
+                    } else if (gap < 90L) {
+                        hidFastHits++
+                    }
+                    hidBuffer.append(ch.toChar())
+                    hidLastKeyMs = now
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun startSafeAutoFocus(normX: Float?, normY: Float?, showIndicator: Boolean) {

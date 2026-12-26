@@ -114,6 +114,11 @@ class SessionPrefs(context: Context) {
         get() = sp.getBoolean("first_run_perms_prompted_v1", false)
         set(value) = sp.edit().putBoolean("first_run_perms_prompted_v1", value).apply()
 
+    // Scanner camera facing preference: false = Rear (sharper for older tablets), true = Front
+    var scannerUseFrontCamera: Boolean
+        get() = sp.getBoolean("scanner_use_front_camera", false)
+        set(value) = sp.edit().putBoolean("scanner_use_front_camera", value).apply()
+
     val isPinConfigured: Boolean
         get() = ownerPinHash.isNotEmpty()
 

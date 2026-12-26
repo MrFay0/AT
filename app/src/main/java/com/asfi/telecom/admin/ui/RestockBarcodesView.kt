@@ -723,7 +723,8 @@ class RestockBarcodesScreen(
         summaryCard.addView(sRow)
         summaryCard.addSpace(context, 10)
 
-        // Grid density chips
+        // Grid density chips (scrollable so large 2x5/2x6 presets stay comfortable to tap)
+        val gScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
         val gRow = UiKit.hBox(context)
         BarcodeSheetPdf.PRESETS.forEachIndexed { idx, pr ->
             gRow.addView(
@@ -731,12 +732,27 @@ class RestockBarcodesScreen(
                     sheetPresetIdx = idx
                     onDataChanged()
                 },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     if (idx > 0) leftMargin = context.dp(6)
                 }
             )
         }
-        summaryCard.addView(gRow)
+        gScroll.addView(gRow)
+        summaryCard.addView(gScroll)
+        summaryCard.addSpace(context, 4)
+        summaryCard.addView(
+            UiKit.text(
+                context,
+                I18n.pick(
+                    lang,
+                    "Tip: 2×5 & 2×6 print thicker bars — best for older cameras.",
+                    "টিপস: 2×5 ও 2×6 এ মোটা বার প্রিন্ট হয় — পুরনো ক্যামেরার জন্য সেরা।"
+                ),
+                10.5f,
+                UiColors.GOLD,
+                lang = lang
+            )
+        )
         summaryCard.addSpace(context, 8)
 
         // Quick action row: + Latest Batch + Low Stock + Cut Lines + Clear

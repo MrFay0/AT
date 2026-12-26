@@ -26,6 +26,13 @@ object BarcodeDecoder {
         m
     }
 
+    private val CODE128_WIDTHS: Array<IntArray> by lazy {
+        Array(106) { code ->
+            val p = BarcodeCipher.CODE128_PATTERNS[code]
+            IntArray(6) { i -> p[i] - '0' }
+        }
+    }
+
     private val EAN_L = arrayOf(
         "3211", "2221", "2122", "1411", "1132", "1231", "1114", "1312", "1213", "3112"
     )
@@ -146,8 +153,89 @@ object BarcodeDecoder {
             }
         }
 
+        // 4. Blur-recovery stage (runs only when fast passes miss):
+        //    7-pixel perpendicular strip averaging + 1D unsharp-mask sharpening + soft contrast
+        //    + checksum-guarded fuzzy Code 128 edge recovery for fixed-focus / low-MP tablets.
+        val maxLen = maxOf(width, height)
+        val sharpBuf = IntArray(maxLen)
+        val blurFracs = floatArrayOf(0.50f, 0.38f, 0.62f, 0.27f, 0.73f)
+        val halfStrip = 3 // 7 parallel pixels averaged perpendicular to bar direction
+
+        for (fx in blurFracs) {
+            val x = (fx * width).toInt().coerceIn(halfStrip, width - 1 - halfStrip)
+            for (y in 0 until height) {
+                val r = y * width
+                var sum = 0
+                for (dx in -halfStrip..halfStrip) sum += (data[r + x + dx].toInt() and 0xFF)
+                vLine[y] = sum / 7
+            }
+            decodeLineBlurRecovery(vLine, height, sharpBuf)?.let { hit ->
+                record(hit)?.let { return it }
+            }
+        }
+
+        for (fy in blurFracs) {
+            val y = (fy * height).toInt().coerceIn(halfStrip, height - 1 - halfStrip)
+            for (x in 0 until width) {
+                var sum = 0
+                for (dy in -halfStrip..halfStrip) sum += (data[(y + dy) * width + x].toInt() and 0xFF)
+                hLine[x] = sum / 7
+            }
+            decodeLineBlurRecovery(hLine, width, sharpBuf)?.let { hit ->
+                record(hit)?.let { return it }
+            }
+        }
+
         val single = firstHitCode ?: return null
         return ScanResult(single, bestFormat, counts[single] ?: 1)
+    }
+
+    private fun decodeLineBlurRecovery(lum: IntArray, len: Int, sharpBuf: IntArray): Pair<String, String>? {
+        var gMin = 255
+        var gMax = 0
+        var k = 0
+        while (k < len) {
+            val v = lum[k]
+            if (v < gMin) gMin = v
+            if (v > gMax) gMax = v
+            k += 3
+        }
+        val contrast = gMax - gMin
+        if (contrast < 16) return null
+
+        // Raw denoised strip with soft hysteresis + fuzzy checksum-guarded Code 128
+        val wTight = (len / 22).coerceIn(10, 32)
+        decodeWithWindow(lum, len, wTight, 2, allowFuzzy = true)?.let { return it }
+        val wMid = (len / 13).coerceIn(16, 56)
+        decodeWithWindow(lum, len, wMid, 3, allowFuzzy = true)?.let { return it }
+
+        // 1D Unsharp-mask sharpening (pulls merged blurry bar edges apart)
+        unsharp1D(lum, len, sharpBuf, strengthNumerator = 3, strengthDenominator = 2)
+        decodeWithWindow(sharpBuf, len, wMid, 3, allowFuzzy = true)?.let { return it }
+        decodeWithWindow(sharpBuf, len, wTight, 2, allowFuzzy = true)?.let { return it }
+
+        // Stronger sharpening pass for heavy defocus on 3.15MP fixed-focus lenses
+        unsharp1D(lum, len, sharpBuf, strengthNumerator = 5, strengthDenominator = 2)
+        decodeWithWindow(sharpBuf, len, wMid, 4, allowFuzzy = true)?.let { return it }
+        decodeWithWindow(sharpBuf, len, wTight, 1, allowFuzzy = true)?.let { return it }
+        return null
+    }
+
+    private fun unsharp1D(src: IntArray, len: Int, out: IntArray, strengthNumerator: Int, strengthDenominator: Int) {
+        if (len < 7) {
+            System.arraycopy(src, 0, out, 0, len)
+            return
+        }
+        for (i in 0 until len) {
+            val i0 = (i - 2).coerceAtLeast(0)
+            val i1 = (i - 1).coerceAtLeast(0)
+            val i3 = (i + 1).coerceAtMost(len - 1)
+            val i4 = (i + 2).coerceAtMost(len - 1)
+            val smooth = (src[i0] + src[i1] * 2 + src[i] * 2 + src[i3] * 2 + src[i4]) shr 3
+            val diff = src[i] - smooth
+            val sharpened = src[i] + (diff * strengthNumerator) / strengthDenominator
+            out[i] = sharpened.coerceIn(0, 255)
+        }
     }
 
     private fun sampleLine(
@@ -208,11 +296,17 @@ object BarcodeDecoder {
         return null
     }
 
-    private fun decodeWithWindow(lum: IntArray, len: Int, halfWin: Int, bias: Int): Pair<String, String>? {
+    private fun decodeWithWindow(
+        lum: IntArray,
+        len: Int,
+        halfWin: Int,
+        bias: Int,
+        allowFuzzy: Boolean = false
+    ): Pair<String, String>? {
         val runs = extractRunsAdaptive(lum, len, halfWin, bias) ?: return null
         if (runs.size < 20) return null
 
-        decodeFromRuns(runs)?.let { return it }
+        decodeFromRuns(runs, allowFuzzy)?.let { return it }
 
         // Reversed (upside-down) scan, preserving index 0 as a DARK bar
         val dropFirst = if ((runs.size and 1) == 0) 1 else 0
@@ -220,11 +314,11 @@ object BarcodeDecoder {
         if (revLen < 20) return null
         val rev = IntArray(revLen)
         for (i in 0 until revLen) rev[i] = runs[runs.size - 1 - dropFirst - i]
-        return decodeFromRuns(rev)
+        return decodeFromRuns(rev, allowFuzzy)
     }
 
-    private fun decodeFromRuns(runs: IntArray): Pair<String, String>? {
-        decodeCode128(runs)?.let { return it to "CODE 128" }
+    private fun decodeFromRuns(runs: IntArray, allowFuzzy: Boolean = false): Pair<String, String>? {
+        decodeCode128(runs, allowFuzzy)?.let { return it to "CODE 128" }
         decodeEan13(runs)?.let { return it to "EAN-13" }
         decodeCode39(runs)?.let { return it to "CODE 39" }
         return null
@@ -290,15 +384,41 @@ object BarcodeDecoder {
         return if (acc == totalModules) sb.toString() else null
     }
 
-    private fun decodeCode128(runs: IntArray): String? {
+    private fun matchClosestCode128(runs: IntArray, start: Int, maxErr: Float = 1.45f): Int? {
+        var sum = 0
+        for (i in 0 until 6) sum += runs[start + i]
+        if (sum < 6) return null
+        val scale = 11f / sum.toFloat()
+        var bestCode = -1
+        var bestErr = maxErr
+        for (code in 0..105) {
+            val pat = CODE128_WIDTHS[code]
+            var err = 0f
+            for (i in 0 until 6) {
+                err += abs(runs[start + i] * scale - pat[i])
+                if (err >= bestErr) break
+            }
+            if (err < bestErr) {
+                bestErr = err
+                bestCode = code
+            }
+        }
+        return if (bestCode >= 0) bestCode else null
+    }
+
+    private fun decodeCode128(runs: IntArray, allowFuzzy: Boolean = false): String? {
         val maxStart = runs.size - 25
         var pos = 0
         while (pos <= maxStart) {
             if ((pos and 1) == 0) {
                 val pat = quantizeGroup(runs, pos, 6, 11)
-                val startCode = if (pat != null) CODE128_MAP[pat] else null
+                var startCode = if (pat != null) CODE128_MAP[pat] else null
+                if (startCode == null && allowFuzzy) {
+                    val c = matchClosestCode128(runs, pos, 1.2f)
+                    if (c == 103 || c == 104 || c == 105) startCode = c
+                }
                 if (startCode == 103 || startCode == 104 || startCode == 105) {
-                    tryReadCode128From(runs, pos, startCode)?.let { return it }
+                    tryReadCode128From(runs, pos, startCode, allowFuzzy)?.let { return it }
                 }
             }
             pos++
@@ -306,11 +426,20 @@ object BarcodeDecoder {
         return null
     }
 
-    private fun tryReadCode128From(runs: IntArray, startPos: Int, startCode: Int): String? {
+    private fun tryReadCode128From(
+        runs: IntArray,
+        startPos: Int,
+        startCode: Int,
+        allowFuzzy: Boolean = false
+    ): String? {
         var refSum = 0
         for (i in 0 until 6) refSum += runs[startPos + i]
         val expectedUnit = refSum / 11f
-        if (expectedUnit < 0.65f) return null
+        val minUnit = if (allowFuzzy) 0.55f else 0.65f
+        if (expectedUnit < minUnit) return null
+
+        val minRatio = if (allowFuzzy) 7.2f else 7.8f
+        val maxRatio = if (allowFuzzy) 15.5f else 14.5f
 
         val codes = ArrayList<Int>(24)
         codes.add(startCode)
@@ -322,21 +451,32 @@ object BarcodeDecoder {
                 var stopSum = 0
                 for (i in 0 until 7) stopSum += runs[idx + i]
                 val stopRatio = stopSum / expectedUnit
-                if (stopRatio in 10.0f..16.5f) {
+                if (stopRatio in 9.5f..17.2f) {
                     val stopPat = quantizeGroup(runs, idx, 7, 13)
                     if (stopPat == "2331112") {
                         sawStop = true
                         break
+                    } else if (allowFuzzy) {
+                        val scale = 13f / stopSum.toFloat()
+                        val target = intArrayOf(2, 3, 3, 1, 1, 1, 2)
+                        var err = 0f
+                        for (i in 0 until 7) err += abs(runs[idx + i] * scale - target[i])
+                        if (err < 1.6f) {
+                            sawStop = true
+                            break
+                        }
                     }
                 }
             }
             var symSum = 0
             for (i in 0 until 6) symSum += runs[idx + i]
             val ratio = symSum / expectedUnit
-            if (ratio < 7.8f || ratio > 14.5f) return null
+            if (ratio < minRatio || ratio > maxRatio) return null
 
-            val pat = quantizeGroup(runs, idx, 6, 11) ?: return null
-            val v = CODE128_MAP[pat] ?: return null
+            val pat = quantizeGroup(runs, idx, 6, 11)
+            val v = (if (pat != null) CODE128_MAP[pat] else null)
+                ?: (if (allowFuzzy) matchClosestCode128(runs, idx) else null)
+                ?: return null
             codes.add(v)
             idx += 6
             if (codes.size > 48) return null

@@ -36,6 +36,8 @@ object BarcodeSheetPdf {
     }
 
     val PRESETS = listOf(
+        GridPreset("2x5", "2×5 Large (10/page)", 2, 5),
+        GridPreset("2x6", "2×6 Big (12/page)", 2, 6),
         GridPreset("3x8", "3×8 (24/page)", 3, 8),
         GridPreset("3x10", "3×10 (30/page)", 3, 10),
         GridPreset("4x10", "4×10 (40/page)", 4, 10)
@@ -124,7 +126,8 @@ object BarcodeSheetPdf {
         val priceCode = BarcodeCipher.getEffectivePriceCode(product)
         val rawName = if (lang == "bn" && product.nameEn.isNotBlank()) product.nameEn else product.nameEn.ifBlank { product.nameBn }
         val cleanName = sanitizeAscii(rawName).ifBlank { sku }
-        val maxChars = if (w < 140f) 22 else 28
+        val isLarge = w > 220f && h > 115f
+        val maxChars = if (w < 140f) 22 else if (isLarge) 38 else 28
         val displayName = if (cleanName.length > maxChars) cleanName.substring(0, maxChars - 1) + "." else cleanName
 
         // Optional dashed cut border
@@ -133,10 +136,14 @@ object BarcodeSheetPdf {
             sb.append(f(x)).append(' ').append(f(y)).append(' ').append(f(w)).append(' ').append(f(h)).append(" re S Q\n")
         }
 
-        val padX = 6f
+        val padX = if (isLarge) 10f else 6f
         // 1. Product Name (top)
-        val nameFontSize = if (h < 76f) 6.5f else 7.6f
-        val nameY = y + h - nameFontSize - 5f
+        val nameFontSize = when {
+            isLarge -> 10.8f
+            h < 76f -> 6.5f
+            else -> 7.6f
+        }
+        val nameY = y + h - nameFontSize - if (isLarge) 9f else 5f
         sb.append("BT /F2 ").append(f(nameFontSize)).append(" Tf 0.04 0.12 0.23 rg ")
         sb.append(f(x + padX)).append(' ').append(f(nameY)).append(" Td (")
             .append(pdfEscape(displayName)).append(") Tj ET\n")
@@ -159,11 +166,11 @@ object BarcodeSheetPdf {
         var totalModules = 0
         for (ch in widths) totalModules += (ch - '0')
 
-        val quiet = 10f
+        val quiet = if (isLarge) 14f else 10f
         val usableW = (w - padX * 2f).coerceAtLeast(40f)
         val moduleW = usableW / (totalModules + quiet)
-        val barBot = y + 18f
-        val barTop = nameY - 4f
+        val barBot = y + if (isLarge) 26f else 18f
+        val barTop = nameY - if (isLarge) 7f else 4f
         val barH = (barTop - barBot).coerceAtLeast(16f)
 
         var curX = x + padX + (quiet / 2f) * moduleW
@@ -179,21 +186,33 @@ object BarcodeSheetPdf {
         }
 
         // 3. Bottom row: SKU (left) + Price Cipher badge (right)
-        val skuFontSize = if (w < 140f) 6.5f else 7.5f
+        val skuFontSize = when {
+            isLarge -> 10.0f
+            w < 140f -> 6.5f
+            else -> 7.5f
+        }
         sb.append("BT /F3 ").append(f(skuFontSize)).append(" Tf 0.06 0.09 0.16 rg ")
-        sb.append(f(x + padX)).append(' ').append(f(y + 6f)).append(" Td (")
+        sb.append(f(x + padX)).append(' ').append(f(y + if (isLarge) 9f else 6f)).append(" Td (")
             .append(pdfEscape(safeSku)).append(") Tj ET\n")
 
-        val badgeW = if (w < 140f) 34f else 42f
-        val badgeH = 12f
+        val badgeW = when {
+            isLarge -> 58f
+            w < 140f -> 34f
+            else -> 42f
+        }
+        val badgeH = if (isLarge) 17f else 12f
         val badgeX = x + w - padX - badgeW
-        val badgeY = y + 3.5f
+        val badgeY = y + if (isLarge) 5f else 3.5f
         sb.append("0.92 0.70 0.03 rg ")
         sb.append(f(badgeX)).append(' ').append(f(badgeY)).append(' ').append(f(badgeW)).append(' ').append(f(badgeH)).append(" re f\n")
-        val codeFontSize = if (w < 140f) 6.8f else 7.8f
+        val codeFontSize = when {
+            isLarge -> 10.2f
+            w < 140f -> 6.8f
+            else -> 7.8f
+        }
         val codeX = badgeX + (badgeW - priceCode.length * codeFontSize * 0.56f) / 2f
         sb.append("BT /F3 ").append(f(codeFontSize)).append(" Tf 0.04 0.12 0.23 rg ")
-        sb.append(f(codeX.coerceAtLeast(badgeX + 2f))).append(' ').append(f(badgeY + 3f)).append(" Td (")
+        sb.append(f(codeX.coerceAtLeast(badgeX + 2f))).append(' ').append(f(badgeY + if (isLarge) 4.5f else 3f)).append(" Td (")
             .append(pdfEscape(priceCode)).append(") Tj ET\n")
     }
 
