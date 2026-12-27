@@ -6,8 +6,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageFormat
 import android.graphics.Paint
 import android.graphics.Rect
 import android.hardware.Camera
@@ -81,9 +84,11 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private lateinit var bottomBar: LinearLayout
     private lateinit var suggestionsScroll: HorizontalScrollView
     private lateinit var suggestionsRow: LinearLayout
+    private lateinit var snapHdBtn: TextView
 
     private var prefs: SessionPrefs? = null
     private var catalogProducts: List<Product> = emptyList()
+    private var knownSkus: Set<String> = emptySet()
 
     private var camera: Camera? = null
     private var cameraId = 0
@@ -112,6 +117,11 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
 
     @Volatile
     private var decoding = false
+    @Volatile
+    private var capturingStill = false
+    private var previewFrameIndex = 0
+    private var usingBufferedCallback = false
+    private var previewCallbackBuffers: Array<ByteArray>? = null
     private var lastCandidate: String? = null
     private var candidateHits = 0
     private var previewWidth = 0
@@ -120,6 +130,14 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     private val decodeExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lang = "en"
+
+    private val snapTimeoutRunnable = Runnable {
+        if (capturingStill && !finishedWithResult) {
+            resumeLivePreviewAfterSnap(
+                I18n.pick(lang, "HD capture timed out — try again", "HD ছবি তোলা যায়নি — আবার চেষ্টা করুন")
+            )
+        }
+    }
 
     private val revertContinuousRunnable = Runnable {
         if (!finishedWithResult && !macroActive && continuousSupported) {
@@ -147,6 +165,7 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         lang = prefs?.lang ?: "en"
         useFrontCamera = prefs?.scannerUseFrontCamera ?: false
         catalogProducts = try { app?.db?.getProducts() ?: emptyList() } catch (_: Exception) { emptyList() }
+        knownSkus = buildKnownSkuSet(catalogProducts)
         val customTitle = intent?.getStringExtra(EXTRA_TITLE)
             ?: I18n.pick(lang, "Scan Anywhere", "যেকোনো জায়গায় স্ক্যান")
 
@@ -309,12 +328,26 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         })
         bottomBar.addView(zoomRow)
 
+        snapHdBtn = UiKit.goldBtn(
+            this,
+            I18n.pick(lang, "Snap HD Photo (Sharpest)", "HD ছবি তুলে স্ক্যান করুন"),
+            minHeightDp = 48
+        ) {
+            captureHdPhoto()
+        }.apply {
+            contentDescription = I18n.pick(lang, "Snap HD Photo to scan blurry barcode", "HD ছবি তুলে বারকোড স্ক্যান করুন")
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        bottomBar.addView(snapHdBtn)
+
         statusTv = UiKit.text(
             this,
             I18n.pick(
                 lang,
-                "Hold 25–40 cm back · Good light · Avoid glare",
-                "২৫–৪০ সেমি দূরে ধরুন · ভালো আলো · গ্লেয়ার এড়ান"
+                "Hold 25–40 cm back · Tap Snap HD if blurry",
+                "২৫–৪০ সেমি দূরে ধরুন · ঝাপসা হলে Snap HD চাপুন"
             ),
             11.5f, Color.parseColor("#E2E8F0"), lang = lang
         ).apply { gravity = Gravity.CENTER }
@@ -444,14 +477,14 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (camera != null) {
-            try {
-                camera?.stopPreview()
-                camera?.setPreviewDisplay(holder)
-                camera?.setPreviewCallback(this)
-                camera?.startPreview()
-            } catch (_: Exception) {
-            }
+        val cam = camera ?: return
+        if (capturingStill) return
+        try {
+            cam.stopPreview()
+            cam.setPreviewDisplay(holder)
+            attachPreviewCallback(cam, cam.parameters)
+            cam.startPreview()
+        } catch (_: Exception) {
         }
     }
 
@@ -490,6 +523,16 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             } else {
                 previewWidth = params.previewSize.width
                 previewHeight = params.previewSize.height
+            }
+
+            // Pick best crisp still-photo size (up to ~3.6MP so Tab 2 uses its full 3.15MP sensor
+            // while modern 50MP phones stay snappy & low-memory).
+            val bestPic = choosePictureSize(params.supportedPictureSizes, maxPixels = 3_600_000)
+            if (bestPic != null) {
+                try {
+                    params.setPictureSize(bestPic.width, bestPic.height)
+                } catch (_: Exception) {
+                }
             }
 
             // Detect capabilities cleanly
@@ -549,9 +592,11 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
             applyAspectFitSurface()
 
             cam.setPreviewDisplay(surfaceView.holder)
-            cam.setPreviewCallback(this)
+            attachPreviewCallback(cam, cam.parameters)
             cam.startPreview()
 
+            capturingStill = false
+            snapHdBtn.isEnabled = true
             permissionBox.visibility = View.GONE
             updateFocusBadge()
 
@@ -854,7 +899,12 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         val cam = camera ?: return
         camera = null
         isFocusing = false
+        capturingStill = false
+        usingBufferedCallback = false
+        previewCallbackBuffers = null
+        mainHandler.removeCallbacks(snapTimeoutRunnable)
         try {
+            cam.setPreviewCallbackWithBuffer(null)
             cam.setPreviewCallback(null)
             cam.cancelAutoFocus()
             cam.stopPreview()
@@ -865,6 +915,43 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         } catch (_: Exception) {
         }
         torchOn = false
+    }
+
+    private fun buildKnownSkuSet(products: List<Product>): Set<String> {
+        val set = HashSet<String>(products.size * 2)
+        for (p in products) {
+            val eff = BarcodeCipher.getEffectiveProductSku(p).trim().uppercase(Locale.US)
+            if (eff.length >= 2) set.add(eff)
+            val raw = p.sku.trim().uppercase(Locale.US)
+            if (raw.length >= 2) set.add(raw)
+        }
+        return set
+    }
+
+    private fun attachPreviewCallback(cam: Camera, params: Camera.Parameters) {
+        try {
+            val w = params.previewSize.width
+            val h = params.previewSize.height
+            previewWidth = w
+            previewHeight = h
+            val bpp = ImageFormat.getBitsPerPixel(params.previewFormat).let { if (it > 0) it else 12 }
+            val bufSize = (w * h * bpp) / 8
+            val buf1 = ByteArray(bufSize)
+            val buf2 = ByteArray(bufSize)
+            previewCallbackBuffers = arrayOf(buf1, buf2)
+            cam.setPreviewCallbackWithBuffer(null)
+            cam.addCallbackBuffer(buf1)
+            cam.addCallbackBuffer(buf2)
+            cam.setPreviewCallbackWithBuffer(this)
+            usingBufferedCallback = true
+        } catch (_: Exception) {
+            usingBufferedCallback = false
+            previewCallbackBuffers = null
+            try {
+                cam.setPreviewCallback(this)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun findCameraId(preferredFacing: Int): Int {
@@ -892,6 +979,20 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
         return best ?: sizes.firstOrNull()
     }
 
+    private fun choosePictureSize(sizes: List<Camera.Size>?, maxPixels: Int): Camera.Size? {
+        if (sizes.isNullOrEmpty()) return null
+        var best: Camera.Size? = null
+        var bestPixels = 0
+        for (s in sizes) {
+            val px = s.width * s.height
+            if (px in (bestPixels + 1)..maxPixels) {
+                best = s
+                bestPixels = px
+            }
+        }
+        return best ?: sizes.minByOrNull { s -> abs(s.width * s.height - 2_000_000) }
+    }
+
     private fun computeDisplayOrientation(camId: Int): Int {
         val info = Camera.CameraInfo()
         Camera.getCameraInfo(camId, info)
@@ -913,33 +1014,195 @@ class BarcodeScannerActivity : Activity(), SurfaceHolder.Callback, Camera.Previe
     }
 
     override fun onPreviewFrame(data: ByteArray?, cam: Camera?) {
-        if (data == null || finishedWithResult || decoding) return
+        if (data == null || finishedWithResult || capturingStill) return
         val w = previewWidth
         val h = previewHeight
-        if (w <= 0 || h <= 0 || data.size < w * h) return
+        if (decoding || w <= 0 || h <= 0 || data.size < w * h) {
+            if (usingBufferedCallback && cam != null && camera === cam) {
+                try { cam.addCallbackBuffer(data) } catch (_: Exception) {}
+            }
+            return
+        }
 
         decoding = true
-        val ySize = w * h
-        val yCopy = ByteArray(ySize)
-        System.arraycopy(data, 0, yCopy, 0, ySize)
+        val frameIdx = previewFrameIndex++
+        val decodeBuf = if (usingBufferedCallback) {
+            data
+        } else {
+            ByteArray(w * h).also { System.arraycopy(data, 0, it, 0, w * h) }
+        }
 
         decodeExecutor.execute {
             try {
-                val hit = BarcodeDecoder.decodeNv21(yCopy, w, h)
-                if (hit != null) {
-                    mainHandler.post { onBarcodeHit(hit) }
+                if (!capturingStill && !finishedWithResult) {
+                    val hit = BarcodeDecoder.decodeNv21(
+                        decodeBuf,
+                        w,
+                        h,
+                        knownSkus = knownSkus,
+                        frameIndex = frameIdx,
+                        thorough = false
+                    )
+                    if (hit != null) {
+                        mainHandler.post { onBarcodeHit(hit) }
+                    }
                 }
             } catch (_: Exception) {
             } finally {
                 decoding = false
+                if (usingBufferedCallback && cam != null && camera === cam && !capturingStill && !finishedWithResult) {
+                    try { cam.addCallbackBuffer(data) } catch (_: Exception) {}
+                }
             }
+        }
+    }
+
+    /**
+     * Captures a crisp full-resolution still photo (e.g. 2048x1536 / 3.15MP on Galaxy Tab 2,
+     * ~10x sharper than live 640x480 preview!) and runs a thorough multi-axis blur-recovery scan.
+     */
+    private fun captureHdPhoto() {
+        val cam = camera ?: return
+        if (capturingStill || finishedWithResult) return
+
+        capturingStill = true
+        snapHdBtn.isEnabled = false
+        statusTv.setTextColor(UiColors.GOLD)
+        statusTv.text = I18n.pick(lang, "Taking HD photo… Hold steady", "HD ছবি তোলা হচ্ছে… স্থির ধরুন")
+        mainHandler.removeCallbacks(snapTimeoutRunnable)
+        mainHandler.postDelayed(snapTimeoutRunnable, 5500L)
+
+        try {
+            if (hasAutoFocus && !isFocusing) {
+                cam.autoFocus { _, _ -> triggerTakePicture(cam) }
+            } else {
+                triggerTakePicture(cam)
+            }
+        } catch (_: Exception) {
+            triggerTakePicture(cam)
+        }
+    }
+
+    private fun triggerTakePicture(cam: Camera) {
+        if (camera !== cam || finishedWithResult || !capturingStill) return
+        try {
+            cam.takePicture(null, null, Camera.PictureCallback { jpegBytes, _ ->
+                mainHandler.removeCallbacks(snapTimeoutRunnable)
+                if (finishedWithResult) return@PictureCallback
+                if (jpegBytes == null || jpegBytes.isEmpty()) {
+                    resumeLivePreviewAfterSnap(
+                        I18n.pick(lang, "Empty photo — try again", "ছবি খালি এসেছে — আবার চেষ্টা করুন")
+                    )
+                    return@PictureCallback
+                }
+                statusTv.text = I18n.pick(lang, "Analyzing HD photo…", "HD ছবি বিশ্লেষণ হচ্ছে…")
+                decodeExecutor.execute {
+                    val hit = decodeJpegBytes(jpegBytes)
+                    mainHandler.post {
+                        if (finishedWithResult) return@post
+                        if (hit != null) {
+                            finishSuccess(hit.code, "${hit.format} HD")
+                        } else {
+                            resumeLivePreviewAfterSnap(
+                                I18n.pick(
+                                    lang,
+                                    "No barcode found — step slightly back & retry",
+                                    "বারকোড পাওয়া যায়নি — একটু দূরে ধরে আবার চেষ্টা করুন"
+                                )
+                            )
+                        }
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            mainHandler.removeCallbacks(snapTimeoutRunnable)
+            resumeLivePreviewAfterSnap(
+                I18n.pick(lang, "Camera busy — please retry", "ক্যামেরা ব্যস্ত — আবার চেষ্টা করুন")
+            )
+        }
+    }
+
+    private fun decodeJpegBytes(jpeg: ByteArray): BarcodeDecoder.ScanResult? {
+        var bmp: Bitmap? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW < 80 || srcH < 80) return null
+
+            var sample = 1
+            var longSide = maxOf(srcW, srcH)
+            while (longSide / sample > 2048) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return null
+            val w = bmp.width
+            val h = bmp.height
+            if (w < 80 || h < 80) return null
+
+            val luma = ByteArray(w * h)
+            val row = IntArray(w)
+            var outOff = 0
+            for (y in 0 until h) {
+                bmp.getPixels(row, 0, w, 0, y, w, 1)
+                for (x in 0 until w) {
+                    val c = row[x]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    luma[outOff++] = ((r * 77 + g * 150 + b * 29) shr 8).toByte()
+                }
+            }
+            bmp.recycle()
+            bmp = null
+
+            BarcodeDecoder.decodeNv21(
+                luma,
+                w,
+                h,
+                knownSkus = knownSkus,
+                frameIndex = 0,
+                thorough = true
+            )
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { bmp?.recycle() } catch (_: Exception) {}
+        }
+    }
+
+    private fun resumeLivePreviewAfterSnap(message: String) {
+        capturingStill = false
+        snapHdBtn.isEnabled = true
+        statusTv.setTextColor(Color.parseColor("#E2E8F0"))
+        statusTv.text = message
+        val cam = camera ?: return
+        try {
+            cam.startPreview()
+            val bufs = previewCallbackBuffers
+            if (usingBufferedCallback && bufs != null) {
+                for (b in bufs) {
+                    try { cam.addCallbackBuffer(b) } catch (_: Exception) {}
+                }
+            } else {
+                attachPreviewCallback(cam, cam.parameters)
+            }
+        } catch (_: Exception) {
         }
     }
 
     private fun onBarcodeHit(hit: BarcodeDecoder.ScanResult) {
         if (finishedWithResult) return
-        // Instant lock-on if verified across >=2 scanlines in the same frame, or 2 consecutive frames
-        if (hit.hits >= 2) {
+        val inCatalog = hit.code.uppercase(Locale.US) in knownSkus
+        // Instant 1-hit lock on exact Mod-103 checksum-valid reads or catalog-matched fuzzy reads
+        if (hit.exact || hit.hits >= 2 || inCatalog) {
             finishSuccess(hit.code, hit.format)
             return
         }
